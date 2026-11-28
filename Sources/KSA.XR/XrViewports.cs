@@ -83,6 +83,34 @@ namespace KSA.XR
 	[HarmonyPatch(nameof(KSA.Camera.OnFrame))]
 	static class CameraOnFrameTrackingPatch
 	{
+		private static KSA.Camera? trackedCamera;
+		private static double3 gameCameraPosition;
+		private static doubleQuat gameCameraRotation;
+
+		internal static void RestoreGameCameraPose()
+		{
+			if (trackedCamera == null)
+				return;
+
+			trackedCamera.LocalPosition = gameCameraPosition;
+			trackedCamera.LocalRotation = gameCameraRotation;
+			trackedCamera = null;
+		}
+
+		internal static void ApplyTracking(KSA.Camera camera, double3 position, doubleQuat rotation)
+		{
+			// Repeated camera updates in one game frame must not compound the eye pose.
+			RestoreGameCameraPose();
+			gameCameraPosition = camera.LocalPosition;
+			gameCameraRotation = camera.LocalRotation;
+			trackedCamera = camera;
+
+			// xrLocateViews already expresses the eye position in LOCAL space, including
+			// the rotated eye separation. Only the game camera's base rotation belongs here.
+			camera.LocalPosition = gameCameraPosition + gameCameraRotation * position;
+			camera.LocalRotation = gameCameraRotation * rotation;
+		}
+
 		static void Prefix(KSA.Camera __instance)
 		{
 			if (XrViewports.Instance.CurrentRenderState == XrViewports.RenderHackPasses.NormalGame)
@@ -107,9 +135,7 @@ namespace KSA.XR
 			var pos = pose.position;
 			var dPos = new double3(pos.x, pos.y, pos.z);
 
-			//Apply Tracking
-			__instance.LocalRotation *= dRot;
-			__instance.LocalPosition += __instance.LocalRotation * (dPos);
+			ApplyTracking(__instance, dPos, dRot);
 
 			//Recompute projection 
 			__instance.UpdateProjection();
@@ -212,6 +238,7 @@ namespace KSA.XR
 
 	[HarmonyPatch(typeof(KSA.Program))]
 	[HarmonyPatch("OnFrame")]
+	[HarmonyPatch(new[] { typeof(double), typeof(double) })]
 	internal static class ProgramOnFramePatches
 	{
 		static bool runOnce = false;
@@ -220,8 +247,12 @@ namespace KSA.XR
 		{
 		}
 
-		static void Postfix(KSA.Program __instance)
+		static void Finalizer()
 		{
+			// Keep the eye pose through rendering, then restore the controller's game pose
+			// even if the frame throws. Fly mode retains position between frames, so leaving
+			// an XR offset here would accumulate it and also move the desktop camera.
+			CameraOnFrameTrackingPatch.RestoreGameCameraPose();
 		}
 	}
 
