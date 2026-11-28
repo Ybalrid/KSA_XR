@@ -8,7 +8,7 @@ using static Evergine.Bindings.OpenXR.OpenXRNative;
 
 namespace KSA.XR
 {
-	public class OpenXR
+	public partial class OpenXR
 	{
 		public class EnabledFeatures
 		{
@@ -28,10 +28,10 @@ namespace KSA.XR
 		public struct RenderModelGLB
 		{
 			public byte[] data;
-			public XrRenderModelAssetEXT renderModelAsset;
+			public string[] animatedNodeNames;
 		}
 
-		// Models can arrive on the XR event thread while the game loads their buffers.
+		// Keep lazy GLB reads synchronized with additions to the managed cache.
 		private readonly object renderModelCacheLock = new object();
 		private readonly Dictionary<string, RenderModelGLB> renderModelCache = new Dictionary<string, RenderModelGLB>();
 
@@ -539,7 +539,8 @@ namespace KSA.XR
 		private void CheckOptionalExtensionsEnablement()
 		{
 			bool hasHandInteraction = enabledOptionalExtensions[XR_EXT_HAND_INTERACTION_EXTENSION_NAME];
-			bool hasControllerModels = enabledOptionalExtensions[XR_EXT_RENDER_MODEL_EXTENSION_NAME];
+			bool hasControllerModels = enabledOptionalExtensions[XR_EXT_RENDER_MODEL_EXTENSION_NAME] &&
+				enabledOptionalExtensions[XR_EXT_INTERACTION_RENDER_MODEL_EXTENSION_NAME];
 
 			features = new EnabledFeatures(hasControllerModels, hasHandInteraction);
 		}
@@ -598,7 +599,7 @@ namespace KSA.XR
 #if DEBUG
 							Logger.message($"Interaction Render Models have changed.");
 #endif
-							LoadControllerModels();
+							RequestControllerModelRefresh();
 							break;
 
 						default:
@@ -1057,128 +1058,6 @@ namespace KSA.XR
 				Logger.warning("Attempting to sync action on unfocused session.");
 		}
 
-		HashSet<XrResult> allowedRenderModelReturnCodes = new HashSet<XrResult>
-		{
-			XrResult.XR_ERROR_RENDER_MODEL_ASSET_UNAVAILABLE_EXT,
-			XrResult.XR_ERROR_RENDER_MODEL_GLTF_EXTENSION_REQUIRED_EXT
-		};
-
-		private unsafe string UuidToString(XrUuid uuid)
-		{
-			var output = new String("");
-			for (int i = 0; i < XR_UUID_SIZE; ++i)
-				output += uuid.data[i].ToString();
-			return output;
-		}
-
-		private unsafe void LoadControllerModels()
-		{
-			try
-			{
-				uint interactinModelIdCount = 0;
-				var interactionRenderModelIdsEnumerateInfo = new XrInteractionRenderModelIdsEnumerateInfoEXT();
-				interactionRenderModelIdsEnumerateInfo.type = XrStructureType.XR_TYPE_INTERACTION_RENDER_MODEL_IDS_ENUMERATE_INFO_EXT;
-				CheckXRCall(xrEnumerateInteractionRenderModelIdsEXT(session, &interactionRenderModelIdsEnumerateInfo, interactinModelIdCount, &interactinModelIdCount, null));
-#if DEBUG
-				//Logger.message($"Can enumerate {interactinModelIdCount} interaction render models");
-#endif
-				var renderModelIDs = stackalloc XrRenderModelIdEXT[(int)interactinModelIdCount];
-				var renderModels = new XrRenderModelEXT[(int)interactinModelIdCount];
-				CheckXRCall(xrEnumerateInteractionRenderModelIdsEXT(session, &interactionRenderModelIdsEnumerateInfo, interactinModelIdCount, &interactinModelIdCount, renderModelIDs));
-
-				for (int i = 0; i < interactinModelIdCount; ++i)
-				{
-					var renderModelCreateInfo = new XrRenderModelCreateInfoEXT();
-					renderModelCreateInfo.type = XrStructureType.XR_TYPE_RENDER_MODEL_CREATE_INFO_EXT;
-					renderModelCreateInfo.renderModelId = renderModelIDs[i];
-					var renderModel = new XrRenderModelEXT();
-					//TODO check BRUTAL's GlTF loader for extension supports
-					CheckXRCall(xrCreateRenderModelEXT(session, &renderModelCreateInfo, &renderModel));
-					renderModels[i] = renderModel;
-				}
-
-				foreach (var renderModel in renderModels)
-				{
-					//Obtain which subaction paths this model may be associated with 
-
-					var interactionRenderModelSubactionPathInfo = new XrInteractionRenderModelSubactionPathInfoEXT();
-					interactionRenderModelSubactionPathInfo.type = XrStructureType.XR_TYPE_INTERACTION_RENDER_MODEL_SUBACTION_PATH_INFO_EXT;
-
-					uint count = 0;
-					CheckXRCall(xrEnumerateRenderModelSubactionPathsEXT(renderModel, &interactionRenderModelSubactionPathInfo, count, &count, null));
-#pragma warning disable CA2014 // Do not use stackalloc in loops
-					var paths = stackalloc XrPath[(int)count];
-#pragma warning restore CA2014 // Do not use stackalloc in loops
-					CheckXRCall(xrEnumerateRenderModelSubactionPathsEXT(renderModel, &interactionRenderModelSubactionPathInfo, count, &count, paths));
-
-#if DEBUG
-					for (int i = 0; i < count; ++i)
-					{
-						Logger.message($"subaction path for render model is {pathToString(paths[i])}");
-						if (paths[i] == handPaths[i])
-							Logger.message($"Found render model {renderModel.Handle} for HandIndex.{(HandIndex)i}");
-					}
-#endif
-
-					var renderModelPropertiesGetInfo = new XrRenderModelPropertiesGetInfoEXT();
-					renderModelPropertiesGetInfo.type = XrStructureType.XR_TYPE_RENDER_MODEL_PROPERTIES_GET_INFO_EXT;
-					var renderModelProperties = new XrRenderModelPropertiesEXT();
-					renderModelProperties.type = XrStructureType.XR_TYPE_RENDER_MODEL_PROPERTIES_EXT;
-					var getPropResult = CheckXRCall(xrGetRenderModelPropertiesEXT(renderModel, &renderModelPropertiesGetInfo, (Evergine.Bindings.OpenXR.XrRenderModelPropertiesEXT*)&renderModelProperties));
-
-					var uuid = renderModelProperties.cacheId;
-					var uuidAsString = UuidToString(uuid);
-
-					// The event thread and game frame can request the same UUID together.
-					// Keep lookup, native asset creation, and insertion in one critical section.
-					lock (renderModelCacheLock)
-					{
-						if (!renderModelCache.ContainsKey(uuidAsString))
-						{
-							//Load the asset
-							var renderModelAssetCreateInfo = new XrRenderModelAssetCreateInfoEXT();
-							renderModelAssetCreateInfo.type = XrStructureType.XR_TYPE_RENDER_MODEL_ASSET_CREATE_INFO_EXT;
-							renderModelAssetCreateInfo.cacheId = uuid;
-							var renderModelAsset = new XrRenderModelAssetEXT();
-							var createRenderModelResult = CheckXRCall(xrCreateRenderModelAssetEXT(session, (Evergine.Bindings.OpenXR.XrRenderModelAssetCreateInfoEXT*)&renderModelAssetCreateInfo, &renderModelAsset), allowedRenderModelReturnCodes);
-							if (createRenderModelResult == XrResult.XR_ERROR_RENDER_MODEL_ASSET_UNAVAILABLE_EXT)
-							{
-								Logger.message("Render Model Asset is currently unavailable");
-								continue;
-							}
-							var renderModelAssetDataGetInfo = new XrRenderModelAssetDataGetInfoEXT();
-							renderModelAssetDataGetInfo.type = XrStructureType.XR_TYPE_RENDER_MODEL_ASSET_DATA_GET_INFO_EXT;
-
-							var renderModelAssetData = new XrRenderModelAssetDataEXT();
-							renderModelAssetData.type = XrStructureType.XR_TYPE_RENDER_MODEL_ASSET_DATA_EXT;
-							//This call should retreive buffer size required
-							CheckXRCall(xrGetRenderModelAssetDataEXT(renderModelAsset, &renderModelAssetDataGetInfo, &renderModelAssetData));
-							renderModelAssetData.bufferCapacityInput = renderModelAssetData.bufferCountOutput;
-							byte[] buffer = new byte[(int)renderModelAssetData.bufferCapacityInput];
-							fixed (byte* bufferPtr = buffer)
-							{
-								renderModelAssetData.buffer = bufferPtr;
-								CheckXRCall(xrGetRenderModelAssetDataEXT(renderModelAsset, &renderModelAssetDataGetInfo, &renderModelAssetData));
-							}
-							var toAddToCache = new RenderModelGLB();
-							toAddToCache.data = buffer;
-							toAddToCache.renderModelAsset = renderModelAsset;
-							renderModelCache.Add(uuidAsString, toAddToCache);
-						}
-					}
-
-					//TODO load the GLB in the game.
-
-				}
-
-
-			}
-			catch (Exception e)
-			{
-				Logger.error(e.ToString());
-			}
-		}
-
 		static HashSet<XrResult> waitSwapchainFailsafe = new HashSet<XrResult>
 			{
 				XrResult.XR_TIMEOUT_EXPIRED
@@ -1368,7 +1247,6 @@ namespace KSA.XR
 			CheckXRCall(xrEndFrame(session, &frameEndInfo));
 		}
 
-		private bool renderModelsLoaded = false;
 		private void LocateViewsAndActionSpaces(long displayTime)
 		{
 			LocateViews(displayTime);
@@ -1394,8 +1272,8 @@ namespace KSA.XR
 						handGripPose[i].orientation = handPoseSpaceLocation.pose.orientation;
 				}
 
-				if (!renderModelsLoaded && Features.CanLoadControllerModels)
-					LoadControllerModels();
+				if (Features.CanLoadControllerModels)
+					UpdateControllerModels(displayTime);
 			}
 		}
 
@@ -1953,6 +1831,7 @@ namespace KSA.XR
 
 			if (session.Handle != 0)
 			{
+				ClearControllerModels();
 				if (hasSessionBegan)
 					xrEndSession(session);
 
@@ -1976,6 +1855,7 @@ namespace KSA.XR
 		{
 			openXREventThreadRunning = false;
 			Thread.Sleep(10);
+			ClearControllerModels();
 			//DestroySession();
 		}
 

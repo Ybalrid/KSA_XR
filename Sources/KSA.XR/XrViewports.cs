@@ -87,6 +87,12 @@ namespace KSA.XR
 		private static double3 gameCameraPosition;
 		private static doubleQuat gameCameraRotation;
 
+		internal static bool TryGetGameCameraRotation(KSA.Camera camera, out doubleQuat rotation)
+		{
+			rotation = gameCameraRotation;
+			return ReferenceEquals(trackedCamera, camera);
+		}
+
 		internal static void RestoreGameCameraPose()
 		{
 			if (trackedCamera == null)
