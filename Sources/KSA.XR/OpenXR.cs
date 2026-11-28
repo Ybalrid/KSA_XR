@@ -807,7 +807,7 @@ namespace KSA.XR
 			XrSystemId systemId;
 			CheckXRCall(xrGetSystem(instance, &systemGetInfo, &systemId));
 
-			Logger.message($"Found an HMD Formfactor XR System on runtime (ID = {systemId})");
+			Logger.message($"Found an HMD Formfactor XR System on runtime (ID = {systemId.Handle})");
 			this.systemId = systemId;
 
 			var systemProperties = new XrSystemProperties();
