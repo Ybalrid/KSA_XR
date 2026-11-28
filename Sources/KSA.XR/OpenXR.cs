@@ -307,6 +307,7 @@ namespace KSA.XR
 				XR_EXT_UUID_EXTENSION_NAME,
 				XR_EXT_RENDER_MODEL_EXTENSION_NAME,
 				XR_EXT_INTERACTION_RENDER_MODEL_EXTENSION_NAME,
+				XR_FB_RENDER_MODEL_EXTENSION_NAME,
 				XR_KHR_GENERIC_CONTROLLER_EXTENSION_NAME,
 			};
 
@@ -450,9 +451,6 @@ namespace KSA.XR
 		XrDebugUtilsMessengerEXT DebugUtilsMessenger = new XrDebugUtilsMessengerEXT();
 		#endregion
 
-		Thread? openXREventThread;
-		bool openXREventThreadRunning = true;
-
 
 		/// <summary>
 		/// Initializes a new instance of the OpenXR class and prepares the necessary components for OpenXR functionality.
@@ -465,7 +463,6 @@ namespace KSA.XR
 			try
 			{
 				CreateInstance();
-				StartOpenXREventThread();
 				GetHMDSystem();
 				EnumerateViews();
 				CheckOptionalExtensionsEnablement();
@@ -484,6 +481,7 @@ namespace KSA.XR
 
 		XrSpace[] handActionSpaces = new XrSpace[2];
 		XrPosef[] handGripPose = new XrPosef[2];
+		bool[] handGripTracked = new bool[2];
 
 		public XrPosef[] MostRecentHandPoses => handGripPose;
 
@@ -540,37 +538,13 @@ namespace KSA.XR
 		private void CheckOptionalExtensionsEnablement()
 		{
 			bool hasHandInteraction = enabledOptionalExtensions[XR_EXT_HAND_INTERACTION_EXTENSION_NAME];
-			bool hasControllerModels = enabledOptionalExtensions[XR_EXT_RENDER_MODEL_EXTENSION_NAME] &&
-				enabledOptionalExtensions[XR_EXT_INTERACTION_RENDER_MODEL_EXTENSION_NAME];
-
-			features = new EnabledFeatures(hasControllerModels, hasHandInteraction);
+			controllerModelBackend = SelectControllerModelBackend(enabledOptionalExtensions[XR_EXT_RENDER_MODEL_EXTENSION_NAME],
+				enabledOptionalExtensions[XR_EXT_INTERACTION_RENDER_MODEL_EXTENSION_NAME],
+				enabledOptionalExtensions[XR_FB_RENDER_MODEL_EXTENSION_NAME] && supportsFbRenderModels);
+			features = new EnabledFeatures(controllerModelBackend != ControllerModelBackend.None, hasHandInteraction);
+			Logger.message($"Controller model backend: {controllerModelBackend}");
 		}
 
-
-		private void StartOpenXREventThread()
-		{
-			openXREventThread = new Thread(HandleXREvents);
-			openXREventThreadRunning = true;
-			openXREventThread.Start();
-		}
-
-		private void HandleXREvents()
-		{
-			while (openXREventThreadRunning)
-			{
-				try
-				{
-					if (instance.Handle != 0)
-						HandleAllPendingXREvents();
-				}
-				catch (Exception e)
-				{
-					Logger.error(e.ToString());
-				}
-
-				Thread.Sleep(100);
-			}
-		}
 
 		HashSet<XrResult> pollEventAllowedResults = new HashSet<XrResult>() { XrResult.XR_EVENT_UNAVAILABLE };
 
@@ -579,6 +553,8 @@ namespace KSA.XR
 
 		private unsafe void HandleAllPendingXREvents()
 		{
+			// Consume every transition in order on the game thread. A second polling
+			// thread can race STOPPING/READY against a frame or session destruction.
 			XrResult status = XrResult.XR_SUCCESS;
 			do
 			{
@@ -589,10 +565,7 @@ namespace KSA.XR
 					{
 						case XrStructureType.XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED:
 							var sessionStateChanged = *(XrEventDataSessionStateChanged*)&eventBuffer;
-#if DEBUG
-							Logger.message($"XR Session {sessionStateChanged.session.Handle} changed state to {sessionStateChanged.state}");
-#endif
-							currentSessionState = sessionStateChanged.state;
+							HandleSessionStateChanged(sessionStateChanged);
 							break;
 
 						case XrStructureType.XR_TYPE_EVENT_DATA_INTERACTION_RENDER_MODELS_CHANGED_EXT:
@@ -600,6 +573,10 @@ namespace KSA.XR
 #if DEBUG
 							Logger.message($"Interaction Render Models have changed.");
 #endif
+							RequestControllerModelRefresh();
+							break;
+
+						case XrStructureType.XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
 							RequestControllerModelRefresh();
 							break;
 
@@ -807,6 +784,11 @@ namespace KSA.XR
 			foreach (string extension in optionalOpenXRExtensions)
 				enabledOptionalExtensions.Add(extension, CheckOptionalExtensionIsAvailable(extension));
 
+			// Prefer the multivendor pair. Never mix native backends or fall back just
+			// because one particular EXT asset is temporarily unavailable.
+			if (enabledOptionalExtensions[XR_EXT_RENDER_MODEL_EXTENSION_NAME] && enabledOptionalExtensions[XR_EXT_INTERACTION_RENDER_MODEL_EXTENSION_NAME])
+				enabledOptionalExtensions[XR_FB_RENDER_MODEL_EXTENSION_NAME] = false;
+
 #if DEBUG //This extension lives outisde of the optional extension system, as it's enablement is guarded by build type, not runtime
 			useDebugMessenger = CheckOptionalExtensionIsAvailable(XR_EXT_DEBUG_UTILS_EXTENSION_NAME);
 #endif
@@ -832,7 +814,10 @@ namespace KSA.XR
 
 			var systemProperties = new XrSystemProperties();
 			systemProperties.type = XrStructureType.XR_TYPE_SYSTEM_PROPERTIES;
+			var renderModelProperties = new XrSystemRenderModelPropertiesFB { type = XrStructureType.XR_TYPE_SYSTEM_RENDER_MODEL_PROPERTIES_FB };
+			if (enabledOptionalExtensions[XR_FB_RENDER_MODEL_EXTENSION_NAME]) systemProperties.next = &renderModelProperties;
 			CheckXRCall(xrGetSystemProperties(instance, systemId, &systemProperties));
+			supportsFbRenderModels = renderModelProperties.supportsRenderModelLoading;
 
 			Logger.message($"System Name: {PtrToString(systemProperties.systemName)}");
 			systemName = PtrToString(systemProperties.systemName);
@@ -852,6 +837,7 @@ namespace KSA.XR
 		/// <returns>true if the session and swapchains are successfully created and allocated; otherwise, false.</returns>
 		public bool CreateSesionAndAllocateSwapchains(float pixelScale = 1f)
 		{
+			if (session.Handle != 0) return false;
 			try
 			{
 				if (vkInstance == null)
@@ -863,6 +849,8 @@ namespace KSA.XR
 
 				if (instance.Handle == 0)
 					throw new Exception("OpenXR instance not initialized");
+				// Drain events for a previously destroyed session before handle reuse.
+				HandleAllPendingXREvents();
 
 				var sessionCreateInfo = new XrSessionCreateInfo();
 				sessionCreateInfo.type = XrStructureType.XR_TYPE_SESSION_CREATE_INFO;
@@ -888,6 +876,7 @@ namespace KSA.XR
 					var session = new XrSession();
 					CheckXRCall(xrCreateSession(instance, &sessionCreateInfo, &session));
 					this.session = session;
+					currentSessionState = XrSessionState.XR_SESSION_STATE_UNKNOWN;
 					Logger.message($"Created OpenXR Session with handle {session.Handle}");
 
 					//The fact that we have created an OpenXR session using the Instance/Device/Queue obtained from BRUTAL means that 
@@ -910,14 +899,8 @@ namespace KSA.XR
 					var fenceCreateInfo = new VkFenceCreateInfo();
 					copyFence = VkDeviceExtensions.CreateFence(vkDevice, in fenceCreateInfo, null);
 
-					var sessionBeginInfo = new XrSessionBeginInfo();
-					sessionBeginInfo.type = XrStructureType.XR_TYPE_SESSION_BEGIN_INFO;
-					sessionBeginInfo.primaryViewConfigurationType = viewConfigurationType;
-
-					CheckXRCall(xrBeginSession(session, &sessionBeginInfo));
-					Logger.message("Session has begun");
-					hasSessionBegan = true;
-
+					// Allocate/attach everything now. Begin only after the runtime's READY
+					// event is processed by OnFrame, including on subsequent resume cycles.
 					//Define a global reference space that is LOCAL, as this will be intended as a seated/simulator experience
 					XrReferenceSpaceCreateInfo referenceSpaceCreateInfo = new XrReferenceSpaceCreateInfo();
 					referenceSpaceCreateInfo.type = XrStructureType.XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
@@ -988,6 +971,8 @@ namespace KSA.XR
 				var eyeRenderTargetSize = eyeRenderTargetSizes[0];
 
 				AttachActions();
+				RequestControllerModelRefresh();
+				fbNextPropertiesPoll = 0;
 
 
 				return true;
@@ -996,6 +981,13 @@ namespace KSA.XR
 			catch (Exception e)
 			{
 				Logger.error(e.ToString());
+				// A failed setup must not leave a half-created session whose pending
+				// READY event could start the frame loop without all its resources.
+				if (session.Handle != 0)
+				{
+					try { DestroySession(); }
+					catch (Exception cleanup) { Logger.error($"Cleaning up failed XR session setup: {cleanup}"); }
+				}
 				return false;
 			}
 		}
@@ -1046,7 +1038,7 @@ namespace KSA.XR
 		{
 			XrResult.XR_SESSION_NOT_FOCUSED
 		};
-		private unsafe void SyncActions()
+		private unsafe bool SyncActions()
 		{
 			var activeActionSet = new XrActiveActionSet();
 			activeActionSet.actionSet = actionSet;
@@ -1058,6 +1050,7 @@ namespace KSA.XR
 			var result = CheckXRCall(xrSyncActions(session, &actionsSyncInfo), allowedSyncAtionReturnCodes);
 			if (result == XrResult.XR_SESSION_NOT_FOCUSED)
 				Logger.warning("Attempting to sync action on unfocused session.");
+			return result == XrResult.XR_SUCCESS;
 		}
 
 		static HashSet<XrResult> waitSwapchainFailsafe = new HashSet<XrResult>
@@ -1078,6 +1071,10 @@ namespace KSA.XR
 		{
 			try
 			{
+				if (instance.Handle == 0) return;
+				// Poll even while stopped: IDLE -> READY resumes the existing session.
+				HandleAllPendingXREvents();
+				if (!hasSessionBegan) return;
 				if (vkInstance == null)
 					throw new Exception("Vulkan Instance not set");
 				if (vkDevice == null)
@@ -1087,7 +1084,6 @@ namespace KSA.XR
 
 				if (hasSessionBegan)
 				{
-					HandleAllPendingXREvents();
 					if (XrViewports.Instance.CurrentRenderState == XrViewports.RenderHackPasses.NormalGame && frameInFlight && (hasEye[0] && hasEye[1]))
 					{
 						fixed (XrCompositionLayerProjectionView* ptr = layerProjectionViews)
@@ -1102,9 +1098,22 @@ namespace KSA.XR
 					{
 						var frameState = SynchronizeAndBeginFrame();
 						xrDisplayTime = frameState.predictedDisplayTime;
-						LocateViewsAndActionSpaces(xrDisplayTime);
-						//sync actions
 						frameInFlight = true;
+						if (!frameState.shouldRender)
+						{
+							try { EndAndSubmitFrame(null, xrDisplayTime); }
+							finally { ResetSessionFrameState(); }
+							return;
+						}
+						try { LocateViewsAndActionSpaces(xrDisplayTime); }
+						catch
+						{
+							// No eye images have been acquired yet. Close this begun frame
+							// so a temporary tracking error cannot strand its call sequence.
+							try { EndAndSubmitFrame(null, xrDisplayTime); }
+							finally { ResetSessionFrameState(); }
+							throw;
+						}
 					}
 
 					//Roll through each eye view, and progress through their swapchain images in the order the runtime requests
@@ -1221,7 +1230,7 @@ namespace KSA.XR
 
 			var frameBeginInfo = new XrFrameBeginInfo();
 			frameBeginInfo.type = XrStructureType.XR_TYPE_FRAME_BEGIN_INFO;
-			CheckXRCall(xrBeginFrame(session, &frameBeginInfo));
+			CheckXRCall(xrBeginFrame(session, &frameBeginInfo), frameBeginAllowedResults);
 			return frameState;
 		}
 
@@ -1257,21 +1266,24 @@ namespace KSA.XR
 
 		private unsafe void LocateActionSpaces(long displayTime)
 		{
+			Array.Clear(handGripTracked);
+			HideControllerModels();
 			if (currentSessionState == XrSessionState.XR_SESSION_STATE_FOCUSED)
 			{
-				SyncActions();
+				if (!SyncActions()) return;
 
 				for (int i = 0; i < handActionSpaces.Length; ++i)
 				{
 					handGripPose[i] = new XrPosef();
+					var getInfo = new XrActionStateGetInfo { type = XrStructureType.XR_TYPE_ACTION_STATE_GET_INFO, action = handPoseAction, subactionPath = handPaths[i] };
+					var poseState = new XrActionStatePose { type = XrStructureType.XR_TYPE_ACTION_STATE_POSE };
+					CheckXRCall(xrGetActionStatePose(session, &getInfo, &poseState));
+					if (!poseState.isActive) continue;
 					var handPoseSpaceLocation = new XrSpaceLocation();
 					handPoseSpaceLocation.type = XrStructureType.XR_TYPE_SPACE_LOCATION;
-					xrLocateSpace(handActionSpaces[i], applicationLocalSpace, displayTime, &handPoseSpaceLocation);
-					if (0 != (handPoseSpaceLocation.locationFlags & (ulong)(XrSpaceLocationFlags.XR_SPACE_LOCATION_POSITION_VALID_BIT | XrSpaceLocationFlags.XR_SPACE_LOCATION_POSITION_TRACKED_BIT)))
-						handGripPose[i].position = handPoseSpaceLocation.pose.position;
-
-					if (0 != (handPoseSpaceLocation.locationFlags & (ulong)(XrSpaceLocationFlags.XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XrSpaceLocationFlags.XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT)))
-						handGripPose[i].orientation = handPoseSpaceLocation.pose.orientation;
+					CheckXRCall(xrLocateSpace(handActionSpaces[i], applicationLocalSpace, displayTime, &handPoseSpaceLocation));
+					handGripTracked[i] = IsControllerPoseTracked(handPoseSpaceLocation.locationFlags);
+					if (handGripTracked[i]) handGripPose[i] = handPoseSpaceLocation.pose;
 				}
 
 				if (Features.CanLoadControllerModels)
@@ -1813,9 +1825,10 @@ namespace KSA.XR
 
 		public void DestroySession()
 		{
-			ResetRenderingStateTracking();
+			ResetSessionFrameState();
+			WaitForFbControllerLoad();
 
-			if (vkDevice.Handle.VkHandle != 0)
+			if (vkDevice != null && vkDevice.Handle.VkHandle != 0)
 			{
 				vkDevice.WaitIdle();
 				DestroyDesktopCompositeBuffer();
@@ -1842,7 +1855,9 @@ namespace KSA.XR
 			if (session.Handle != 0)
 			{
 				ClearControllerModels();
-				if (hasSessionBegan)
+				// Direct destruction is legal in any state. xrEndSession is legal only
+				// in STOPPING; the UI may destroy a FOCUSED or idle session immediately.
+				if (hasSessionBegan && currentSessionState == XrSessionState.XR_SESSION_STATE_STOPPING)
 					xrEndSession(session);
 
 				for (int i = 0; i < 2; ++i)
@@ -1853,18 +1868,19 @@ namespace KSA.XR
 					eyeSwapchainImages[i]?.Clear();
 				}
 
-				xrDestroySpace(applicationLocalSpace);
+				if (applicationLocalSpace.Handle != 0) xrDestroySpace(applicationLocalSpace);
 
 				xrDestroySession(session);
 				session = new XrSession();
 				hasSessionBegan = false;
+				currentSessionState = XrSessionState.XR_SESSION_STATE_UNKNOWN;
+				applicationLocalSpace = default;
+				Array.Clear(handActionSpaces);
 			}
 		}
 
 		public void Quit()
 		{
-			openXREventThreadRunning = false;
-			Thread.Sleep(10);
 			ClearControllerModels();
 			//DestroySession();
 		}

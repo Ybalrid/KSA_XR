@@ -12,8 +12,9 @@ namespace KSA.XR
 {
 	internal sealed class XrControllerScene
 	{
-		private sealed record Primitive(GlobalMeshBucketHandle Bucket, int Material);
-		private sealed record Asset(Gltf Gltf, int[] AnimatedNodeIndices, Primitive[][] Meshes);
+		private sealed record Primitive(GlobalMeshBucketHandle Bucket, int Material, int JointNode);
+		private sealed record Asset(Gltf Gltf, int[] AnimatedNodeIndices, Dictionary<(int Mesh, int? Skin), Primitive[]> Meshes);
+		internal sealed record NodePose(float4x4[] World, bool[] Visible);
 		private readonly Dictionary<string, Asset> assets = new();
 		private readonly HashSet<string> failedAssets = new();
 		private SuperMeshRenderSystem? renderer;
@@ -54,6 +55,7 @@ namespace KSA.XR
 		private static Asset LoadAsset(SuperMeshRenderSystem system, string cacheId, string[] animatedNames)
 		{
 			using var loader = GltfLoaderPatches.LoadCachedGlb(cacheId);
+			using var images = new ControllerTextures(loader);
 			var gltf = loader.GltfJson;
 			int[] animatedNodes = MapAnimatedNodes(gltf, animatedNames);
 			string prefix = $"KSA_XR/controllers/{cacheId}";
@@ -64,7 +66,7 @@ namespace KSA.XR
 				var name = new Core.AssetName($"{prefix}/texture_{i}");
 				if (!system.TextureSystem.IsLoaded(name))
 				{
-					using var cpuTexture = GltfUtils.LoadImageData(loader, texture.Source ?? throw new InvalidDataException("Controller texture has no image."), name.ToString());
+					using var cpuTexture = images.LoadImageData(texture, name.ToString());
 					bool repeat = !texture.Sampler.HasValue || (int)gltf.Samplers[texture.Sampler.Value].WrapS == 10497;
 					system.TextureSystem.TryAddTexture(name, cpuTexture, repeat);
 				}
@@ -93,32 +95,41 @@ namespace KSA.XR
 				materials[i] = system.MaterialSystem.GetOrLoad(name);
 			}
 
-			var meshes = new Primitive[gltf.Meshes.Length][];
+			// A glTF mesh may be instantiated with different skins. Bind-space geometry
+			// belongs to that mesh/skin pair, not just to the mesh index.
+			var meshes = new Dictionary<(int Mesh, int? Skin), Primitive[]>();
 			var registered = new List<GlobalMeshBucketHandle>();
 			try
 			{
-				for (int meshIndex = 0; meshIndex < meshes.Length; ++meshIndex)
+				foreach (var key in gltf.Nodes.Where(node => node.Mesh.HasValue).Select(node => (Mesh: node.Mesh!.Value, Skin: node.Skin)).Distinct())
 				{
-					var source = gltf.Meshes[meshIndex].Primitives;
-					meshes[meshIndex] = new Primitive[source.Length];
+					var source = gltf.Meshes[key.Mesh].Primitives;
+					var primitives = new List<Primitive>();
 					for (int primitiveIndex = 0; primitiveIndex < source.Length; ++primitiveIndex)
 					{
 						var primitive = source[primitiveIndex];
 						if (primitive.Mode != MeshPrimitive.ModeEnum.Triangles) throw new NotSupportedException("Controller mesh primitive is not a triangle list.");
-						var name = new Core.AssetName($"{prefix}/mesh_{meshIndex}_{primitiveIndex}");
-						if (!system.MeshIndirectSystem.IsLoaded(name))
-						{
-							using var packed = LoadPackedMesh(loader, primitive);
-							if (!system.MeshIndirectSystem.AddMesh(name, packed)) throw new InvalidOperationException($"Could not upload {name}.");
-						}
-						var mesh = system.MeshIndirectSystem.GetOrLoad(name);
 						int material = primitive.Material ?? sourceMaterials.Length;
 						bool opaque = material >= sourceMaterials.Length || sourceMaterials[material].AlphaMode != Material.AlphaModeEnum.Blend;
 						var passes = system.GetColourPassRenderer(system.MeshRendererStaticPbr, system.MeshRendererStaticPrePass, opaque);
-						var bucket = system.PassBucketSystem.RegisterMesh(mesh, passes);
-						registered.Add(bucket);
-						meshes[meshIndex][primitiveIndex] = new Primitive(bucket, materials[material].Handle);
+						var parts = ControllerSkinning.LoadParts(loader, primitive, key.Skin);
+						try
+						{
+							foreach (var part in parts)
+							{
+								string suffix = key.Skin is int skin ? $"_skin_{skin}_joint_{part.JointNode}" : string.Empty;
+								var name = new Core.AssetName($"{prefix}/mesh_{key.Mesh}_{primitiveIndex}{suffix}");
+								if (!system.MeshIndirectSystem.IsLoaded(name) && !system.MeshIndirectSystem.AddMesh(name, part.Mesh))
+									throw new InvalidOperationException($"Could not upload {name}.");
+								var mesh = system.MeshIndirectSystem.GetOrLoad(name);
+								var bucket = system.PassBucketSystem.RegisterMesh(mesh, passes);
+								registered.Add(bucket);
+								primitives.Add(new Primitive(bucket, materials[material].Handle, part.JointNode));
+							}
+						}
+						finally { foreach (var part in parts) part.Dispose(); }
 					}
+					meshes.Add(key, primitives.ToArray());
 				}
 				return new Asset(gltf, animatedNodes, meshes);
 			}
@@ -179,11 +190,20 @@ namespace KSA.XR
 				float4x4.CreateTranslation((float)position.X, (float)position.Y, (float)position.Z);
 		}
 
-		internal static void VisitNodes(Gltf gltf, int[] animatedNodes, XrRenderModelNodeStateEXT[] states,
+		internal static void VisitNodes(Gltf gltf, int[] animatedNodes, OpenXR.ControllerNodeState[] states,
 			float4x4 root, Action<int, float4x4> drawMesh)
 		{
-			foreach (int node in gltf.Scenes[gltf.Scene ?? 0].Nodes) Visit(node, root);
-			void Visit(int index, float4x4 parent)
+			var pose = EvaluateNodes(gltf, animatedNodes, states, root);
+			for (int i = 0; i < gltf.Nodes.Length; ++i)
+				if (pose.Visible[i] && gltf.Nodes[i].Mesh is int mesh) drawMesh(mesh, pose.World[i]);
+		}
+
+		internal static NodePose EvaluateNodes(Gltf gltf, int[] animatedNodes, OpenXR.ControllerNodeState[] states, float4x4 root)
+		{
+			var pose = new NodePose(new float4x4[gltf.Nodes.Length], new bool[gltf.Nodes.Length]);
+			foreach (int node in gltf.Scenes[gltf.Scene ?? 0].Nodes) Visit(node, root, true);
+			return pose;
+			void Visit(int index, float4x4 parent, bool visible)
 			{
 				var node = gltf.Nodes[index];
 				int animated = animatedNodes[index];
@@ -191,13 +211,14 @@ namespace KSA.XR
 				if (animated >= 0)
 				{
 					var state = states[animated];
-					if (!state.isVisible) return; // Visibility is inherited by all descendants.
-					local = PoseMatrix(state.nodePose); // Runtime pose replaces the GLB transform.
+					visible &= state.Visible; // Visibility is inherited by all descendants.
+					local = PoseMatrix(state.Pose); // Runtime pose replaces the GLB transform.
 				}
 				else local = node.Matrix * float4x4.CreateScale(node.Scale) * float4x4.CreateFromQuaternion(node.Rotation) * float4x4.CreateTranslation(node.Translation);
 				var world = local * parent;
-				if (node.Mesh is int mesh) drawMesh(mesh, world);
-				foreach (int child in node.Children ?? Array.Empty<int>()) Visit(child, world);
+				pose.World[index] = world;
+				pose.Visible[index] = visible;
+				foreach (int child in node.Children ?? Array.Empty<int>()) Visit(child, world, visible);
 			}
 		}
 
@@ -210,15 +231,23 @@ namespace KSA.XR
 			foreach (var model in xr.ControllerModels)
 			{
 				if (!model.Tracked || model.Hands == OpenXR.ControllerHands.None || !assets.TryGetValue(model.CacheId, out var asset)) continue;
-				VisitNodes(asset.Gltf, asset.AnimatedNodeIndices, model.NodeStates, RootTransform(rotation, model.Pose, eye), (mesh, transform) =>
+				// FB stays at the authored neutral pose. Keep joint transforms separate
+				// from uploaded bind-space parts so later animation can drive these nodes.
+				var pose = EvaluateNodes(asset.Gltf, asset.AnimatedNodeIndices, model.NodeStates, RootTransform(rotation, model.Pose, eye));
+				for (int i = 0; i < asset.Gltf.Nodes.Length; ++i)
 				{
-					foreach (var primitive in asset.Meshes[mesh])
+					var node = asset.Gltf.Nodes[i];
+					if (!pose.Visible[i] || node.Mesh is not int mesh) continue;
+					foreach (var primitive in asset.Meshes[(mesh, node.Skin)])
 					{
+						int transformNode = primitive.JointNode >= 0 ? primitive.JointNode : i;
+						if (!pose.Visible[transformNode]) continue;
+						var transform = pose.World[transformNode];
 						var bucket = primitive.Bucket;
 						var instance = new InstanceData { model = transform, data = new float4(primitive.Material, 0f, 1f, 0f) };
 						system.PassBucketSystem.DrawMeshInstanceAllPasses(in bucket, instance, view);
 					}
-				});
+				}
 			}
 		}
 
@@ -226,7 +255,7 @@ namespace KSA.XR
 		{
 			if (renderer != null)
 				foreach (var asset in assets.Values)
-					foreach (var mesh in asset.Meshes)
+					foreach (var mesh in asset.Meshes.Values)
 						foreach (var primitive in mesh) renderer.PassBucketSystem.UnregisterMesh(primitive.Bucket);
 			assets.Clear();
 			failedAssets.Clear();

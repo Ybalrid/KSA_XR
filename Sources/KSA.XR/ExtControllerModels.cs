@@ -1,4 +1,3 @@
-using Brutal.VulkanApi;
 using Evergine.Bindings.OpenXR;
 using System.Runtime.InteropServices;
 using static Evergine.Bindings.OpenXR.OpenXRNative;
@@ -7,47 +6,25 @@ namespace KSA.XR
 {
 	public partial class OpenXR
 	{
-		[Flags]
-		internal enum ControllerHands { None = 0, Left = 1, Right = 2 }
-
-		internal sealed class TrackedControllerModel
+		private sealed class ExtControllerModel : TrackedControllerModel
 		{
 			internal required XrRenderModelEXT Model;
 			internal required XrSpace Space;
 			internal required XrUuid CacheUuid;
-			internal required string CacheId;
-			internal required XrRenderModelNodeStateEXT[] NodeStates;
-			internal ControllerHands Hands;
-			internal XrPosef Pose;
-			internal bool Tracked;
-			internal bool AssetReady;
-			internal bool AssetFailed;
-			internal bool ReportedError;
+			internal required XrRenderModelNodeStateEXT[] NativeNodeStates;
 		}
 
-		private readonly Dictionary<ulong, TrackedControllerModel> controllerModels = new();
-		private readonly XrControllerScene controllerScene = new();
-		private int controllerModelsDirty = 1;
+		private readonly Dictionary<ulong, ExtControllerModel> controllerModels = new();
 		private bool controllerRefreshErrorReported;
-		internal IEnumerable<TrackedControllerModel> ControllerModels => controllerModels.Values;
-		internal XrControllerScene ControllerScene => controllerScene;
-		internal bool CanRenderControllers => hasSessionBegan && currentSessionState == XrSessionState.XR_SESSION_STATE_FOCUSED;
-
-		private void RequestControllerModelRefresh() => Interlocked.Exchange(ref controllerModelsDirty, 1);
 
 		private static unsafe string UuidToString(XrUuid uuid) =>
 			Convert.ToHexString(new ReadOnlySpan<byte>(uuid.data, checked((int)XR_UUID_SIZE)));
 
-		private unsafe bool CacheControllerModelAsset(TrackedControllerModel model)
+		private unsafe bool CacheExtControllerModelAsset(ExtControllerModel model)
 		{
 			lock (renderModelCacheLock)
 			{
-				if (renderModelCache.TryGetValue(model.CacheId, out var cached))
-				{
-					if (cached.animatedNodeNames.Length != model.NodeStates.Length)
-						throw new InvalidDataException("Controller models sharing a GLB UUID report different node counts.");
-					return true;
-				}
+				if (HasCachedControllerAsset(model.CacheId, model.NodeStates.Length)) return true;
 
 				var createInfo = new XrRenderModelAssetCreateInfoEXT
 				{
@@ -71,6 +48,7 @@ namespace KSA.XR
 						data.buffer = buffer;
 						CheckXRCall(xrGetRenderModelAssetDataEXT(asset, &getInfo, &data));
 					}
+					if (data.bufferCountOutput != bytes.Length) throw new InvalidDataException("Controller GLB size changed while loading.");
 
 					var nodeProperties = new XrRenderModelAssetNodePropertiesEXT[model.NodeStates.Length];
 					var names = new string[nodeProperties.Length];
@@ -90,7 +68,7 @@ namespace KSA.XR
 
 					// Keep the managed data across model changes and session restarts.
 					// The native asset handle is only needed while copying bytes/names.
-					renderModelCache.Add(model.CacheId, new RenderModelGLB { data = bytes, animatedNodeNames = names });
+					CacheControllerAsset(model.CacheId, bytes, names);
 					return true;
 				}
 				finally
@@ -100,7 +78,7 @@ namespace KSA.XR
 			}
 		}
 
-		private unsafe TrackedControllerModel CreateControllerModel(XrRenderModelIdEXT id)
+		private unsafe ExtControllerModel CreateExtControllerModel(XrRenderModelIdEXT id)
 		{
 			var createInfo = new XrRenderModelCreateInfoEXT { type = XrStructureType.XR_TYPE_RENDER_MODEL_CREATE_INFO_EXT, renderModelId = id };
 			XrRenderModelEXT handle = default;
@@ -113,11 +91,12 @@ namespace KSA.XR
 				CheckXRCall(xrGetRenderModelPropertiesEXT(handle, &getInfo, &properties));
 				var spaceInfo = new XrRenderModelSpaceCreateInfoEXT { type = XrStructureType.XR_TYPE_RENDER_MODEL_SPACE_CREATE_INFO_EXT, renderModel = handle };
 				CheckXRCall(xrCreateRenderModelSpaceEXT(session, &spaceInfo, &space));
-				return new TrackedControllerModel
+				return new ExtControllerModel
 				{
 					Model = handle, Space = space, CacheUuid = properties.cacheId,
-					CacheId = UuidToString(properties.cacheId),
-					NodeStates = new XrRenderModelNodeStateEXT[checked((int)properties.animatableNodeCount)]
+					CacheId = $"ext:{UuidToString(properties.cacheId)}",
+					NodeStates = new ControllerNodeState[checked((int)properties.animatableNodeCount)],
+					NativeNodeStates = new XrRenderModelNodeStateEXT[checked((int)properties.animatableNodeCount)]
 				};
 			}
 			catch
@@ -128,14 +107,14 @@ namespace KSA.XR
 			}
 		}
 
-		private void DestroyControllerModel(TrackedControllerModel model)
+		private void DestroyExtControllerModel(ExtControllerModel model)
 		{
 			model.Tracked = false;
 			CheckXRCall(xrDestroySpace(model.Space));
 			CheckXRCall(xrDestroyRenderModelEXT(model.Model));
 		}
 
-		private unsafe void LoadControllerModels()
+		private unsafe void LoadExtControllerModels()
 		{
 			// Only called after xrSyncActions on the game thread. Events merely set
 			// a dirty flag, so model handles and GPU assets never change mid-eye pair.
@@ -150,21 +129,21 @@ namespace KSA.XR
 				var active = ids.Take(checked((int)count)).Select(id => id.Handle).ToHashSet();
 				foreach (ulong removed in controllerModels.Keys.Where(id => !active.Contains(id)).ToArray())
 				{
-					DestroyControllerModel(controllerModels[removed]);
+					DestroyExtControllerModel(controllerModels[removed]);
 					controllerModels.Remove(removed);
 				}
 				foreach (var id in ids.Take(checked((int)count)))
 				{
 					if (!controllerModels.TryGetValue(id.Handle, out var model))
 					{
-						model = CreateControllerModel(id);
+						model = CreateExtControllerModel(id);
 						controllerModels.Add(id.Handle, model);
 					}
 					if (!model.AssetReady && !model.AssetFailed)
 					{
 						try
 						{
-							model.AssetReady = CacheControllerModelAsset(model);
+							model.AssetReady = CacheExtControllerModelAsset(model);
 							if (!model.AssetReady) RequestControllerModelRefresh();
 						}
 						catch (Exception e)
@@ -184,11 +163,8 @@ namespace KSA.XR
 			}
 		}
 
-		private unsafe void UpdateControllerModels(long displayTime)
+		private unsafe void UpdateExtControllerModels(long displayTime)
 		{
-			if (Interlocked.Exchange(ref controllerModelsDirty, 0) != 0)
-				LoadControllerModels();
-
 			foreach (var model in controllerModels.Values)
 			{
 				model.Tracked = false;
@@ -215,18 +191,17 @@ namespace KSA.XR
 
 					var location = new XrSpaceLocation { type = XrStructureType.XR_TYPE_SPACE_LOCATION };
 					CheckXRCall(xrLocateSpace(model.Space, applicationLocalSpace, displayTime, &location));
-					const XrSpaceLocationFlags required = XrSpaceLocationFlags.XR_SPACE_LOCATION_POSITION_VALID_BIT |
-						XrSpaceLocationFlags.XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XrSpaceLocationFlags.XR_SPACE_LOCATION_POSITION_TRACKED_BIT |
-						XrSpaceLocationFlags.XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
-					if ((location.locationFlags & (ulong)required) != (ulong)required) continue;
+					if (!IsControllerPoseTracked(location.locationFlags)) continue;
 					if (model.NodeStates.Length > 0)
 					{
 						var getInfo = new XrRenderModelStateGetInfoEXT { type = XrStructureType.XR_TYPE_RENDER_MODEL_STATE_GET_INFO_EXT, displayTime = displayTime };
-						fixed (XrRenderModelNodeStateEXT* nodes = model.NodeStates)
+						fixed (XrRenderModelNodeStateEXT* nodes = model.NativeNodeStates)
 						{
 							var state = new XrRenderModelStateEXT { type = XrStructureType.XR_TYPE_RENDER_MODEL_STATE_EXT, nodeStateCount = (uint)model.NodeStates.Length, nodeStates = nodes };
 							CheckXRCall(xrGetRenderModelStateEXT(model.Model, &getInfo, &state));
 						}
+						for (int i = 0; i < model.NodeStates.Length; ++i)
+							model.NodeStates[i] = new ControllerNodeState { Pose = model.NativeNodeStates[i].nodePose, Visible = model.NativeNodeStates[i].isVisible };
 					}
 					model.Pose = location.pose;
 					model.Tracked = true;
@@ -238,25 +213,13 @@ namespace KSA.XR
 					model.ReportedError = true;
 				}
 			}
-
-			// This callback runs after the normal game submission. Upload only here,
-			// never from the event thread or while recording either eye's scene pass.
-			controllerScene.Prepare(this);
 		}
 
-		internal string[] GetControllerNodeNames(string cacheId)
+		private void ClearExtControllerModels()
 		{
-			lock (renderModelCacheLock) return renderModelCache[cacheId].animatedNodeNames;
-		}
-
-		internal void WaitForControllerUploads() => vkDevice?.WaitIdle();
-
-		private void ClearControllerModels()
-		{
-			foreach (var model in controllerModels.Values) DestroyControllerModel(model);
+			foreach (var model in controllerModels.Values) DestroyExtControllerModel(model);
 			controllerModels.Clear();
-			controllerScene.Clear();
-			RequestControllerModelRefresh();
+			controllerRefreshErrorReported = false;
 		}
 	}
 }

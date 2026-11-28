@@ -12,7 +12,7 @@ namespace KSA.XR
 		internal const string CachedGlbPrefix = "ksa-xr-glb:";
 
 		/// <summary>
-		/// Opens a controller GLB from OpenXR's existing UUID cache. Keep the cached
+		/// Opens a controller GLB fro/m OpenXR's existing UUID cache. Keep the cached
 		/// bytes available while using the loader: binary buffers are loaded lazily.
 		/// </summary>
 		internal static GltfLoader LoadCachedGlb(string cacheId)

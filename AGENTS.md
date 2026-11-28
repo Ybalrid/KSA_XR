@@ -24,6 +24,10 @@ The current proof of concept renders one desktop frame and two XR eye frames by 
 
 - `Sources/KSA.XR/ModInit.cs`: StarMap entry points, Harmony installation, UI pulse, and the call to `OpenXR.OnFrame` after the game's frame.
 - `Sources/KSA.XR/OpenXR.cs`: OpenXR instance/session lifecycle, runtime events, view location, eye swapchains, Vulkan copy resources, XR frame submission, and desktop composite cache.
+- `Sources/KSA.XR/SessionLifecycle.cs`: main-thread READY/STOPPING handshake, stereo-frame reset on pause/resume, and session state exposed to the debug UI.
+- `Sources/KSA.XR/ControllerModels.cs`: shared controller scene state and RAM asset caching. `ExtControllerModels.cs` and `FbControllerModels.cs` contain the native backend operations as partials of `OpenXR`.
+- `Sources/KSA.XR/XrControllerScene.cs`: common controller mesh/material import and scene submission; `ControllerTextures.cs` handles embedded Basis/KTX2 textures alongside the game's PNG/JPEG loader.
+- `Sources/KSA.XR/ControllerSkinning.cs`: imports rigid skin parts into joint bind space for the existing static mesh renderer. Joint node associations are retained for later animation.
 - `Sources/KSA.XR/XrViewports.cs`: the render-state machine, camera/projection patches, fullscreen-composite suppression, ImGui suppression, and desktop presentation replay.
 - `Sources/KSA.XR/VulkanInitPatches.cs`: injects OpenXR-required Vulkan extensions and captures the game's Vulkan instance, physical device, logical device, graphics queue, queue family, and queue index.
 - `Sources/KSA.XR/DebugUI.cs`: starts/stops the XR session, controls render scale and symmetric FOV behavior, and displays diagnostic state.
@@ -116,6 +120,18 @@ Next NormalGame callback
 
 Do not move `XrViewports.RenderFinished()` out of the end of `OpenXR.OnFrame` without reconstructing this timeline. Earlier placements produced one correct eye and one eye using the desktop camera.
 
+### Session pause and resume
+
+Removing a headset may legitimately cause `XR_SESSION_STATE_STOPPING`: OpenXR permits this for user-engagement sensors. Treat ordinary don/doff as a pause of the running session, preserving resources. `xrEndSession` ends the running interval; it does not destroy the `XrSession` or its child objects.
+
+- Poll events only from `OpenXR.OnFrame` on the game thread, including while the session is created but not running. Process each state transition in order, filtering events by session handle. Do not reintroduce a competing poll thread that can race frame submission or collapse STOPPING/READY transitions.
+- Explicit Start creates the session and allocates/attaches its resources once. `READY` calls `xrBeginSession`; a later `READY` after a pause begins the **same handle** again. Keep resource ownership separate from the running flag in the UI.
+- `STOPPING` drains any native FB model load before calling `xrEndSession`, then stops XR frame/input calls. Retain the swapchains, Vulkan copy pool/buffer/fence, desktop cache, action spaces, controller records, completed pending GLB task, RAM GLBs, and GPU mesh/material/texture assets. Do not call `ClearControllerModels` or `DestroySession` on this pause path.
+- Reset partial eye completion and the render state machine to NormalGame, restore the untracked camera, and hide stale controller poses. Resume starts with a fresh stereo pair. Refresh model associations/properties after focus returns and actions synchronize; unchanged models reuse the same records/assets.
+- When `xrWaitFrame` reports `shouldRender == false`, still begin/end the XR frame with zero layers and keep the game rendering normal desktop frames. A tracking failure before eye-image acquisition must close the begun frame and reset its bookkeeping. `XR_FRAME_DISCARDED` is an accepted success result from `xrBeginFrame`.
+- Only explicit End, terminal `EXITING`/`LOSS_PENDING`, or failed initial resource setup destroy session resources. Direct destruction is allowed in any session state once callers/workers are drained. Do not call `xrEndSession` from FOCUSED during explicit destruction: that call requires STOPPING.
+- Test repeated STOPPING -> IDLE -> READY -> FOCUSED cycles, including a stop between eyes and an in-flight model load. Assert unchanged session/swapchain/action-space handles, controller records, GPU asset registrations and cached GLBs, with input/tracking returning on focus. Mocked lifecycle tests do not replace repeated don/doff in the headset and desktop/UI/resize checks.
+
 ## Camera and projection behavior
 
 - Only `Program.MainViewport.BaseCamera` is modified for XR.
@@ -126,6 +142,26 @@ Do not move `XrViewports.RenderFinished()` out of the end of `OpenXR.OnFrame` wi
 - When the runtime reports mutable FOV, the same symmetric FOV is normally submitted in the OpenXR projection layer. For fixed-FOV runtimes, the existing eye blit crops the symmetric render to each eye's native FOV and submits that native FOV. Crop coordinates are computed in tangent space by `XrFovMapping`.
 - `DisableSymetricFOV` is a debug option that forces the native-FOV crop path even on mutable-FOV runtimes. Rendering always remains symmetric; image copying and layer metadata use the same policy latched with `xrLocateViews` for both eyes.
 - Changes to camera update order can produce correct-looking matrices at one point in the frame but stale matrices during actual render recording. Verify behavior in the headset, not just logged values.
+
+## Controller model loading
+
+Prefer the `XR_EXT_render_model` / `XR_EXT_interaction_render_model` pair. Enable `XR_FB_render_model` only when that pair is unavailable, and use it only if the system reports FB model loading support. An individual EXT asset failure must not select the FB backend. Cache keys are namespaced by backend: EXT UUID, or FB model key plus version. Keep managed GLBs across session restarts.
+
+EXT models retain their own model spaces and animated node states. FB controller models use the existing left/right grip action spaces and render in their default pose. Enumerate FB paths before querying properties; only returned controller paths are eligible. Poll properties once per second while focused and refresh on interaction-profile events, since FB has no model-change event.
+
+Only FB GLB byte loading runs on a worker. Publish results, change scene instances, and upload GPU assets on the game thread at the existing pre-eye update point. Recheck model identity before publishing; drain native loads before ending/destroying their session. Basis textures must be transcoded before constructing BRUTAL's managed KTX texture wrapper. The controller import scope owns and destroys those decoded KTX textures.
+
+### Investigating controller asset transforms
+
+Check the actual runtime GLB before introducing axis conversions. For the captured FB controllers, the investigation proceeded by temporarily dumping the cached bytes to `left.glb` / `right.glb`, inspecting the JSON scene, decoding the binary inverse bind matrices and weights, and comparing the resulting skin transforms with the rigid mesh-node transform. The dump instrumentation was then removed; keep diagnostic file writes temporary.
+
+Both captured assets have two meshes, one seven-joint skin, and joint/weight vertex attributes. Their `model` node contains a 180-degree Y rotation and their `grip` node contains an additional rotation/translation. Applying the mesh-node hierarchy without skinning left the controllers rotated by 180 degrees around local Y. Computing the bind-pose skin transforms confirmed this exact difference; it was not evidence for a universal glTF-to-OpenXR half turn.
+
+- BRUTAL uses row-vector matrices. The skin equation is `vertex * inverseBind * jointWorld`; a skinned mesh does **not** additionally use its mesh node's world transform. A glTF column-major flat matrix is read directly into BRUTAL's row-vector matrix layout, without another transpose.
+- Every vertex of these captures belongs to one joint, and no triangle crosses joint groups. Split each primitive into rigid parts by joint; bake positions with the inverse bind matrix and normals with its inverse transpose. Draw each part using the corresponding glTF joint's evaluated world matrix. Preserve material, UV, index winding, and mesh/skin identity.
+- Keep joint associations and hierarchy evaluation separate from uploaded geometry. FB currently uses the authored neutral node transforms, with no button/trigger actions or animation playback. Later animation can change joint-local poses without rebuilding the rigid meshes. EXT's existing node-state updates continue to use the same hierarchy evaluation.
+- This import path supports rigid joint attachments, not general blended skinning. Reject multiple-joint influences or triangles crossing joints visibly instead of silently rendering a wrong pose. Validate accessor types, offsets/strides/bounds, normalized integer weights, and inverse bind matrices; omitted inverse bind matrices mean identity.
+- Compare CPU output against an independent implementation of the skin equation using the actual dumped models. Include positions, inverse-transpose normals, topology/UV preservation, an independently moved joint, and unskinned EXT regressions. CPU agreement and compilation do not replace headset checks for alignment, continuous tracking, stereo views and desktop presentation.
 
 ## Window presentation workaround
 

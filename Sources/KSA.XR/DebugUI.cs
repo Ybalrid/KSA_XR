@@ -124,6 +124,8 @@ namespace KSA.XR
 				var xr = ModInit.openxr;
 				if (xr != null && xr.Instance.Handle != 0)
 				{
+					// The UI tracks resource ownership, not whether the runtime is paused.
+					XrSessionStarted = xr.Session.Handle != 0;
 					ImGui.Text($"OpenXR Runtime {xr.RuntimeName}");
 					ImGui.Text($"OpenXR System {xr.SystemName}");
 					ImGui.Text($"System's viewconfig type {xr.ViewConfigurationType}");
@@ -162,6 +164,7 @@ namespace KSA.XR
 						yellowColor.R = 1;
 						yellowColor.G = 1;
 						ImGui.TextColored(yellowColor, $"XrSession {xr.Session.Handle}");
+						ImGui.Text($"Session state: {xr.SessionState}; running: {xr.IsSessionRunning}");
 
 						for (int i = 0; i < 2; ++i)
 						{
