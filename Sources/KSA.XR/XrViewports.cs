@@ -106,8 +106,11 @@ namespace KSA.XR
 			trackedCamera = camera;
 
 			// xrLocateViews already expresses the eye position in LOCAL space, including
-			// the rotated eye separation. Only the game camera's base rotation belongs here.
-			camera.LocalPosition = gameCameraPosition + gameCameraRotation * position;
+			// the rotated eye separation. Rotate it by the untracked game camera only.
+			// KSA's view rotation uses ECL axes, but LocalPosition can be body-fixed when
+			// following a body. PositionCce converts the ECL offset to the stored position
+			// space, avoiding an extra rotation of the stereo baseline by that body.
+			camera.PositionCce += gameCameraRotation * position;
 			camera.LocalRotation = gameCameraRotation * rotation;
 		}
 
