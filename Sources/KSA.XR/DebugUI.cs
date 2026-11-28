@@ -183,7 +183,7 @@ namespace KSA.XR
 						var state = XrViewports.Instance.CurrentRenderState;
 
 						ImGui.Text($"State {state} eye {eye}");
-						ImGui.Checkbox("Disable Symetric FoV in layer submission", ref DisableSymetricFOV);
+						ImGui.Checkbox("Force runtime FoV using cropped eye images", ref DisableSymetricFOV);
 					}
 				}
 				else

@@ -358,6 +358,7 @@ namespace KSA.XR
 		bool mutableFov = false;
 		public XrViewConfigurationView[] EyeViewConfigurations => eyeViewConfigurations;
 		XrFovf[] symetricalEyeFov = new XrFovf[2];
+		XrFovf[] submittedEyeFov = new XrFovf[2];
 		public XrFovf[] SysmetricalEyeFov => symetricalEyeFov;
 
 		XrEnvironmentBlendMode? blendModeToUse = null;
@@ -683,12 +684,13 @@ namespace KSA.XR
 			viewConfigurationProperties.type = XrStructureType.XR_TYPE_VIEW_CONFIGURATION_PROPERTIES;
 			CheckXRCall(xrGetViewConfigurationProperties(instance, systemId, viewConfigurationType, &viewConfigurationProperties));
 
-			//TODO can use symetric projection only if this is true
+			// The game always renders a symmetric frustum. A fixed-FOV runtime
+			// receives a crop matching its native frustum instead of that full image.
 			mutableFov = viewConfigurationProperties.fovMutable;
 			if (mutableFov)
 				Logger.message("View configuration has mutable fov");
 			else
-				Logger.warning("View configuration does not have mutable fov, symetric frustum rendering may not work");
+				Logger.message("View configuration has fixed fov; symmetric eye renders will be cropped to the runtime fov.");
 
 			uint viewConfigViewCount = 0;
 			xrEnumerateViewConfigurationViews(instance, systemId, viewConfigurationType, viewConfigViewCount, &viewConfigViewCount, null);
@@ -1110,6 +1112,9 @@ namespace KSA.XR
 					{
 						var eye = (int)XrViewports.Instance.CurrentXREye;
 						var otherEye = eye == 0 ? 1 : 0;
+						// Validate the mapping before acquiring an XR image, so invalid
+						// dimensions/FOV cannot leave an acquired image waiting for release.
+						var sourceRectangle = XrFovMapping.SourceRectangle(symetricalEyeFov[eye], submittedEyeFov[eye], Program.MainViewport.Size);
 
 
 #pragma warning disable CA2014 // Do not use stackalloc in loops
@@ -1164,7 +1169,7 @@ namespace KSA.XR
 							 */
 
 							//This is a placeholder so that we have *something* to display
-							BlitMainViewIntoXrSwapchainImage(eyeSwapchainVkImage, eyeSwapchainImageSize);
+							BlitMainViewIntoXrSwapchainImage(eyeSwapchainVkImage, eyeSwapchainImageSize, sourceRectangle);
 						}
 						else
 						{
@@ -1180,12 +1185,9 @@ namespace KSA.XR
 						layer.type = XrStructureType.XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
 						layer.pose = EyeViews[eye].pose;
 
-						//A good numbder of shaders in the game breaks if the view frustum is not symetrical.
-						//This fix is enabled by default. It is subobtimal as you render extra pixels not needeed for each eye.
-						if (ModInit.ui.DisableSymetricFOV)
-							layer.fov = EyeViews[eye].fov;
-						else
-							layer.fov = symetricalEyeFov[eye];
+						// This FOV describes the pixels copied above. Changing only the
+						// layer metadata would misalign the two eyes on fixed-FOV runtimes.
+						layer.fov = submittedEyeFov[eye];
 
 						layer.subImage.swapchain = eyeSwapchains[eye];
 						layer.subImage.imageRect.extent.width = eyeRenderTargetSizes[eye].X;
@@ -1297,6 +1299,12 @@ namespace KSA.XR
 			symetricalEyeFov[0] = sharedSymmetricFov;
 			symetricalEyeFov[1] = sharedSymmetricFov;
 
+			// Latch the policy with the located views so both eye copies and their
+			// submitted layers agree even if the debug option changes mid-frame.
+			bool useNativeFov = !mutableFov || ModInit.ui?.DisableSymetricFOV == true;
+			submittedEyeFov[0] = useNativeFov ? views[0].fov : sharedSymmetricFov;
+			submittedEyeFov[1] = useNativeFov ? views[1].fov : sharedSymmetricFov;
+
 			for (int i = 0; i < viewCount; ++i)
 			{
 				eyeViews[i] = views[i];
@@ -1320,8 +1328,9 @@ namespace KSA.XR
 		/// method.</remarks>
 		/// <param name="eyeSwapchainVkImage">The Vulkan image representing the destination swapchain target for the XR eye view.</param>
 		/// <param name="eyeSwapchainImageSize">The dimensions of the destination swapchain image, specified as an integer vector.</param>
+		/// <param name="sourceRectangle">Pixel bounds within the symmetric render corresponding to the submitted FOV.</param>
 		/// <exception cref="Exception">Thrown if the offscreen render target cannot be acquired as the source for the copy operation.</exception>
-		private unsafe void BlitMainViewIntoXrSwapchainImage(VkImage eyeSwapchainVkImage, int2 eyeSwapchainImageSize)
+		private unsafe void BlitMainViewIntoXrSwapchainImage(VkImage eyeSwapchainVkImage, int2 eyeSwapchainImageSize, (int2 Min, int2 Max) sourceRectangle)
 		{
 			var pinstance = Program.Instance;
 			var viewport = Program.MainViewport;
@@ -1329,7 +1338,6 @@ namespace KSA.XR
 			if (target == null)
 				throw new Exception("Cannot acquire offscreen target for copy source");
 			var sourceImage = target.ColorImage.Image;
-			var srcSize = viewport.Size;
 
 			var originalCamera = viewport.BaseCamera;
 
@@ -1400,9 +1408,11 @@ namespace KSA.XR
 			blitRegion.DstSubresource.BaseArrayLayer = 0;
 			blitRegion.DstSubresource.LayerCount = 1;
 			blitRegion.SrcOffsets[0] = new VkOffset3D();
+			blitRegion.SrcOffsets[0].X = sourceRectangle.Min.X;
+			blitRegion.SrcOffsets[0].Y = sourceRectangle.Min.Y;
 			blitRegion.SrcOffsets[1] = new VkOffset3D();
-			blitRegion.SrcOffsets[1].X = srcSize.X;
-			blitRegion.SrcOffsets[1].Y = srcSize.Y;
+			blitRegion.SrcOffsets[1].X = sourceRectangle.Max.X;
+			blitRegion.SrcOffsets[1].Y = sourceRectangle.Max.Y;
 			blitRegion.SrcOffsets[1].Z = 1;
 			blitRegion.DstOffsets[0] = new VkOffset3D();
 			blitRegion.DstOffsets[1] = new VkOffset3D();

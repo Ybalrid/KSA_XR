@@ -123,7 +123,8 @@ Do not move `XrViewports.RenderFinished()` out of the end of `OpenXR.OnFrame` wi
 - `Camera.UpdateProjection` is patched after the game method to replace the main camera's projection and inverse projection during XR passes.
 - The projection is reverse-Z and uses OpenXR signed angular FOV values: left/down are negative, right/up are positive.
 - The current implementation computes a shared symmetric FOV from both eyes in tangent space, then converts it back to signed radians. This exists because multiple KSA shaders and/or culling paths break with asymmetric frusta.
-- The same symmetric FOV is normally submitted in the OpenXR projection layer. `DisableSymetricFOV` is a debug option that submits the runtime FOV instead.
+- When the runtime reports mutable FOV, the same symmetric FOV is normally submitted in the OpenXR projection layer. For fixed-FOV runtimes, the existing eye blit crops the symmetric render to each eye's native FOV and submits that native FOV. Crop coordinates are computed in tangent space by `XrFovMapping`.
+- `DisableSymetricFOV` is a debug option that forces the native-FOV crop path even on mutable-FOV runtimes. Rendering always remains symmetric; image copying and layer metadata use the same policy latched with `xrLocateViews` for both eyes.
 - Changes to camera update order can produce correct-looking matrices at one point in the frame but stale matrices during actual render recording. Verify behavior in the headset, not just logged values.
 
 ## Window presentation workaround
