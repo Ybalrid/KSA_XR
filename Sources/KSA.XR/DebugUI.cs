@@ -188,7 +188,9 @@ namespace KSA.XR
 				}
 				else
 				{
-					ImGui.Text("OpenXR not initialized.");
+					ImGui.Text("OpenXR did not initialize.");
+					ImGui.Text("The mod needs to interop with Vulkan initialization.");
+					ImGui.Text("Please check the log for errors about your OpenXR, make sure it is running, and restart the game.");
 				}
 			}
 			ImGui.End();
