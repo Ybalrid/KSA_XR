@@ -31,7 +31,24 @@ namespace KSA.XR
 			public XrRenderModelAssetEXT renderModelAsset;
 		}
 
-		private Dictionary<string, RenderModelGLB> renderModelCache = new Dictionary<string, RenderModelGLB>();
+		// Models can arrive on the XR event thread while the game loads their buffers.
+		private readonly object renderModelCacheLock = new object();
+		private readonly Dictionary<string, RenderModelGLB> renderModelCache = new Dictionary<string, RenderModelGLB>();
+
+		internal bool TryGetCachedControllerGlb(string cacheId, out byte[] data)
+		{
+			lock (renderModelCacheLock)
+			{
+				if (renderModelCache.TryGetValue(cacheId, out var model))
+				{
+					data = model.data;
+					return true;
+				}
+			}
+
+			data = Array.Empty<byte>();
+			return false;
+		}
 
 		EnabledFeatures features;
 		public EnabledFeatures Features => features;
@@ -1112,37 +1129,42 @@ namespace KSA.XR
 					var uuid = renderModelProperties.cacheId;
 					var uuidAsString = UuidToString(uuid);
 
-					if (!renderModelCache.ContainsKey(uuidAsString))
+					// The event thread and game frame can request the same UUID together.
+					// Keep lookup, native asset creation, and insertion in one critical section.
+					lock (renderModelCacheLock)
 					{
-						//Load the asset 
-						var renderModelAssetCreateInfo = new XrRenderModelAssetCreateInfoEXT();
-						renderModelAssetCreateInfo.type = XrStructureType.XR_TYPE_RENDER_MODEL_ASSET_CREATE_INFO_EXT;
-						renderModelAssetCreateInfo.cacheId = uuid;
-						var renderModelAsset = new XrRenderModelAssetEXT();
-						var createRenderModelResult = CheckXRCall(xrCreateRenderModelAssetEXT(session, (Evergine.Bindings.OpenXR.XrRenderModelAssetCreateInfoEXT*)&renderModelAssetCreateInfo, &renderModelAsset), allowedRenderModelReturnCodes);
-						if (createRenderModelResult == XrResult.XR_ERROR_RENDER_MODEL_ASSET_UNAVAILABLE_EXT)
+						if (!renderModelCache.ContainsKey(uuidAsString))
 						{
-							Logger.message("Render Model Asset is currently unavailable");
-							continue;
-						}
-						var renderModelAssetDataGetInfo = new XrRenderModelAssetDataGetInfoEXT();
-						renderModelAssetDataGetInfo.type = XrStructureType.XR_TYPE_RENDER_MODEL_ASSET_DATA_GET_INFO_EXT;
+							//Load the asset
+							var renderModelAssetCreateInfo = new XrRenderModelAssetCreateInfoEXT();
+							renderModelAssetCreateInfo.type = XrStructureType.XR_TYPE_RENDER_MODEL_ASSET_CREATE_INFO_EXT;
+							renderModelAssetCreateInfo.cacheId = uuid;
+							var renderModelAsset = new XrRenderModelAssetEXT();
+							var createRenderModelResult = CheckXRCall(xrCreateRenderModelAssetEXT(session, (Evergine.Bindings.OpenXR.XrRenderModelAssetCreateInfoEXT*)&renderModelAssetCreateInfo, &renderModelAsset), allowedRenderModelReturnCodes);
+							if (createRenderModelResult == XrResult.XR_ERROR_RENDER_MODEL_ASSET_UNAVAILABLE_EXT)
+							{
+								Logger.message("Render Model Asset is currently unavailable");
+								continue;
+							}
+							var renderModelAssetDataGetInfo = new XrRenderModelAssetDataGetInfoEXT();
+							renderModelAssetDataGetInfo.type = XrStructureType.XR_TYPE_RENDER_MODEL_ASSET_DATA_GET_INFO_EXT;
 
-						var renderModelAssetData = new XrRenderModelAssetDataEXT();
-						renderModelAssetData.type = XrStructureType.XR_TYPE_RENDER_MODEL_ASSET_DATA_EXT;
-						//This call should retreive buffer size required
-						CheckXRCall(xrGetRenderModelAssetDataEXT(renderModelAsset, &renderModelAssetDataGetInfo, &renderModelAssetData));
-						renderModelAssetData.bufferCapacityInput = renderModelAssetData.bufferCountOutput;
-						byte[] buffer = new byte[(int)renderModelAssetData.bufferCapacityInput];
-						fixed (byte* bufferPtr = buffer)
-						{
-							renderModelAssetData.buffer = bufferPtr;
+							var renderModelAssetData = new XrRenderModelAssetDataEXT();
+							renderModelAssetData.type = XrStructureType.XR_TYPE_RENDER_MODEL_ASSET_DATA_EXT;
+							//This call should retreive buffer size required
 							CheckXRCall(xrGetRenderModelAssetDataEXT(renderModelAsset, &renderModelAssetDataGetInfo, &renderModelAssetData));
+							renderModelAssetData.bufferCapacityInput = renderModelAssetData.bufferCountOutput;
+							byte[] buffer = new byte[(int)renderModelAssetData.bufferCapacityInput];
+							fixed (byte* bufferPtr = buffer)
+							{
+								renderModelAssetData.buffer = bufferPtr;
+								CheckXRCall(xrGetRenderModelAssetDataEXT(renderModelAsset, &renderModelAssetDataGetInfo, &renderModelAssetData));
+							}
+							var toAddToCache = new RenderModelGLB();
+							toAddToCache.data = buffer;
+							toAddToCache.renderModelAsset = renderModelAsset;
+							renderModelCache.Add(uuidAsString, toAddToCache);
 						}
-						var toAddToCache = new RenderModelGLB();
-						toAddToCache.data = buffer;
-						toAddToCache.renderModelAsset = renderModelAsset;
-						renderModelCache.Add(uuidAsString, toAddToCache);
 					}
 
 					//TODO load the GLB in the game.
