@@ -1063,7 +1063,7 @@ namespace KSA.XR
 				interactionRenderModelIdsEnumerateInfo.type = XrStructureType.XR_TYPE_INTERACTION_RENDER_MODEL_IDS_ENUMERATE_INFO_EXT;
 				CheckXRCall(xrEnumerateInteractionRenderModelIdsEXT(session, &interactionRenderModelIdsEnumerateInfo, interactinModelIdCount, &interactinModelIdCount, null));
 #if DEBUG
-				Logger.message($"Can enumerate {interactinModelIdCount} interaction render models");
+				//Logger.message($"Can enumerate {interactinModelIdCount} interaction render models");
 #endif
 				var renderModelIDs = stackalloc XrRenderModelIdEXT[(int)interactinModelIdCount];
 				var renderModels = new XrRenderModelEXT[(int)interactinModelIdCount];
