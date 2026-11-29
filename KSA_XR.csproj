@@ -22,10 +22,10 @@
 	</PropertyGroup>
 	
 	<ItemGroup>
-		<PackageReference Include="Evergine.Bindings.OpenXR" Version="2026.9.1.18" />
-		<PackageReference Include="Lib.Harmony" Version="2.4.2" />
+		<PackageReference Include="Evergine.Bindings.OpenXR" Version="2026.11.4.23" />
+		<PackageReference Include="Lib.Harmony" Version="2.4.3" />
 		<PackageReference Include="OpenXR.Loader" Version="1.0.10.2" GeneratePathProperty="true" />
-		<PackageReference Include="StarMap.API" Version="0.3.6" />
+		<PackageReference Include="StarMap.API" Version="0.5.4" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -75,10 +75,8 @@
 
 	<ItemGroup>
 		<!-- Load through the controller RAM cache without depending on loose asset paths. -->
-		<EmbeddedResource Include="Assets\GenericXRMotionController\*.glb;Assets\GenericXRMotionController\LICENSE.md"
-			LogicalName="KSA.XR.Assets.GenericXRMotionController.%(Filename)%(Extension)" />
-		<None Update="Assets\GenericXRMotionController\LICENSE.md"
-			CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+		<EmbeddedResource Include="Assets\GenericXRMotionController\*.glb;Assets\GenericXRMotionController\LICENSE.md" LogicalName="KSA.XR.Assets.GenericXRMotionController.%(Filename)%(Extension)" />
+		<None Update="Assets\GenericXRMotionController\LICENSE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 	</ItemGroup>
 </Project>
 
