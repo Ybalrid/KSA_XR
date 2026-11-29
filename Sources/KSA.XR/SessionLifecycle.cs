@@ -7,13 +7,11 @@ namespace KSA.XR
 	{
 		public XrSessionState SessionState => currentSessionState;
 		public bool IsSessionRunning => hasSessionBegan;
-		private static readonly HashSet<XrResult> frameBeginAllowedResults = new() { XrResult.XR_FRAME_DISCARDED };
+		private static readonly HashSet<XrResult> frameBeginAllowedResults = new() { XrResult.XR_FRAME_DISCARDED, XrResult.XR_SESSION_LOSS_PENDING };
 
 		private void ResetSessionFrameState()
 		{
 			ResetRenderingStateTracking();
-			XrViewports.Instance.ResetStateToNormal();
-			CameraOnFrameTrackingPatch.RestoreGameCameraPose();
 			Array.Clear(handGripTracked);
 			HideControllerModels();
 		}

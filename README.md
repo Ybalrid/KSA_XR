@@ -12,7 +12,7 @@ Note: the above may not apply to the released build, as it may be required to bu
 
 ## Features
 
-- You can see what the main viewport of the game renders as a 6 DoF stereoscopic view
+- 6 DoF stereo from the game's desktop camera, with both eyes drawn offscreen in one game frame
 - You can see your controllers
 - ... Currently nothing else. 😹
 
@@ -34,8 +34,6 @@ enabled = true
 - Start your OpenXR runtime **First** (SteamVR, Oculus Link, Virtual Desktop, etc..)
 - Start StarMap.exe 
 
-VR (XR) will will not start automatically as for now it is quite unstable and very bad performance-wise.
-
 A new HUD window called **`KSA_XR`** will appear that allows you to set a rendering buffer size multiplier between 0.5x and 2.0x, and allow you to start the OpenXR session.
 
 Before doing so, in the game's own graphical option, I recommend that you:
@@ -44,9 +42,7 @@ Before doing so, in the game's own graphical option, I recommend that you:
 - Disable the frame limiter
 - Lower every graphical setting you can!!
 
-During gameplay, make the game window as large as you can on your actual computer screen. We are currently hijacking it's viewport instead of doing proper off-screen rendering.
-
-The current implementation of rendering for VR is thus extremely inefficient. It is also not temporarly stable, and will divide the effective framerate of the game by 3. A better solution is planned but not yet implemented.
+The resolution scale sets each eye's offscreen and swapchain size. XR reserves two of the game's four secondary camera slots until you end the session. Some effects use a different rendering path in secondary cameras. [Offscreen stereo rendering](docs/offscreen-stereo.md). Things like motor exhaust are not working on the XR vew for now.
 
 Controller models supplied by the OpenXR runtime take priority. For each tracked grip without a usable runtime model, the mod loads an embedded generic controller through the same controller scene importer. These models remain in their neutral pose.
 
@@ -62,8 +58,15 @@ Managed by NuGet
 
 - Lib.Harmony
 - OpenXR.Loader
-- OpenXR.NET
+- OpenXR.NET[OpenXR](Sources/KSA.XR/OpenXR.cs)
 - StarMap.API (From their GitHub NuGet repo)
+
+## XR Runtime feature check
+
+| Feature           | SteamVR | Oculus (Meta Quest Link)  | VDXR                           |
+|-------------------|---------|----------------------------------|----------------------------------|
+| Controller Models | ✅(Using XR_EXT_(interaction)_render_model)| ✅ (Using XR_FB_render_model) | ❌ (Fallback to generic models) |
+
 
 ## Development
 For ease of development, this repository has a few convenience things:

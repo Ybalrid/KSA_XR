@@ -253,9 +253,9 @@ namespace KSA.XR
 		internal void Draw(OpenXR xr, SuperMeshRenderSystem system, IViewport viewport)
 		{
 			if (!xr.CanRenderControllers || !ReferenceEquals(renderer, system) ||
-				!CameraOnFrameTrackingPatch.TryGetGameCameraRotation(viewport.GetCamera(), out var rotation)) return;
+				!xr.TryGetStereoEye(viewport, out int eyeIndex, out var rotation)) return;
 			var view = system.ViewForViewport(viewport);
-			var eye = xr.EyeViews[(int)XrViewports.Instance.CurrentXREye].pose;
+			var eye = xr.EyeViews[eyeIndex].pose;
 			foreach (var model in xr.ControllerModels)
 			{
 				if (!model.Tracked || model.Hands == OpenXR.ControllerHands.None || !assets.TryGetValue(model.CacheId, out var asset)) continue;
@@ -301,7 +301,6 @@ namespace KSA.XR
 		{
 			// Submit ordinary mesh instances before KSA records its scene passes.
 			// Normal desktop frames and other viewports retain their existing contents.
-			if (XrViewports.Instance.CurrentRenderState != XrViewports.RenderHackPasses.XR || !ReferenceEquals(__0, Program.MainViewport)) return;
 			var xr = ModInit.openxr;
 			if (xr != null) xr.ControllerScene.Draw(xr, __instance, __0);
 		}

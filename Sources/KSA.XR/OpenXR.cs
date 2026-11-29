@@ -227,11 +227,6 @@ namespace KSA.XR
 			vkQueue = queue;
 		}
 
-		public void SetQueue(int index, int family)
-		{
-			vulkanContextInfo.queueIndex = (uint)index;
-			vulkanContextInfo.queueFamilyIndex = (uint)family;
-		}
 		#endregion
 
 		#region C string manipulation
@@ -381,18 +376,9 @@ namespace KSA.XR
 		VkCommandPool copyCommandPool;
 		CommandBuffer copyCommandBuffer;
 		VkFence copyFence;
-		VkImage desktopCompositeBufferImage;
-		VkDeviceMemory desktopCompositeBufferMemory;
-		int2 desktopCompositeBufferSize;
-		VkFormat desktopCompositeBufferFormat;
-		VkImageLayout desktopCompositeBufferLayout = VkImageLayout.Undefined;
-		bool hasDesktopCompositeBuffer = false;
 		Brutal.VulkanApi.Instance? vkInstance;
 		Brutal.VulkanApi.Device? vkDevice;
 		Brutal.VulkanApi.Queue? vkQueue;
-
-		KSA.ViewportBase?[] eyeViewport = new KSA.ViewportBase[2];
-		KSA.Camera?[] eyeCameras = new KSA.Camera[2];
 
 		#region OpenXR Debug Infrastructure
 		bool useDebugMessenger = false;
@@ -840,6 +826,8 @@ namespace KSA.XR
 			if (session.Handle != 0) return false;
 			try
 			{
+				if (!float.IsFinite(pixelScale) || pixelScale <= 0f)
+					throw new ArgumentOutOfRangeException(nameof(pixelScale));
 				if (vkInstance == null)
 					throw new Exception("Vulkan Instance not set");
 				if (vkDevice == null)
@@ -849,27 +837,48 @@ namespace KSA.XR
 
 				if (instance.Handle == 0)
 					throw new Exception("OpenXR instance not initialized");
+
+				var renderer = Program.GetRenderer();
+				var graphicsBinding = vulkanContextInfo;
+				if (renderer.Graphics.VkHandle != vkQueue.VkHandle ||
+					graphicsBinding.queueFamilyIndex != (uint)vkQueue.Family ||
+					graphicsBinding.queueIndex != (uint)vkQueue.Index)
+					throw new InvalidOperationException("XR needs the same graphics queue for KSA rendering, copies and the OpenXR binding.");
+
 				// Drain events for a previously destroyed session before handle reuse.
 				HandleAllPendingXREvents();
+
+				for (int eye = 0; eye < eyeRenderTargetSizes.Length; ++eye)
+				{
+					var view = eyeViewConfigurations[eye];
+					int width = checked((int)(view.recommendedImageRectWidth * pixelScale));
+					int height = checked((int)(view.recommendedImageRectHeight * pixelScale));
+					if (width <= 0 || height <= 0 || (uint)width > view.maxImageRectWidth || (uint)height > view.maxImageRectHeight)
+						throw new ArgumentOutOfRangeException(nameof(pixelScale), $"XR {(EyeIndex)eye} extent {width}x{height} exceeds the runtime's supported range.");
+					eyeRenderTargetSizes[eye] = new int2(width, height);
+				}
+
+				xrViewports.Claim(eyeRenderTargetSizes);
+				eyeSourceFormat = xrViewports.GetViewport(0)!.OffscreenTarget.ColorImage!.Format;
+				if (xrViewports.GetViewport(1)!.OffscreenTarget.ColorImage!.Format != eyeSourceFormat)
+					throw new InvalidOperationException("The two secondary camera color targets have different formats.");
+				var sourceFeatures = renderer.PhysicalDevice.GetFormatProperties(eyeSourceFormat).OptimalTilingFeatures;
+				if ((sourceFeatures & VkFormatFeatureFlags.BlitSrcBit) == 0)
+					throw new InvalidOperationException($"KSA eye format {eyeSourceFormat} does not support blitting.");
+				eyeBlitFilter = (sourceFeatures & VkFormatFeatureFlags.SampledImageFilterLinearBit) != 0 ? VkFilter.Linear : VkFilter.Nearest;
 
 				var sessionCreateInfo = new XrSessionCreateInfo();
 				sessionCreateInfo.type = XrStructureType.XR_TYPE_SESSION_CREATE_INFO;
 				sessionCreateInfo.systemId = systemId;
 				sessionCreateInfo.createFlags = (ulong)XrSessionCreateFlags.None;
 
-				var graphicsBinding = vulkanContextInfo;
 				unsafe
 				{
-					IntPtr ptrToSelectedPhysicalDevice = Marshal.AllocHGlobal(sizeof(IntPtr));
-					CheckXRCall(xrGetVulkanGraphicsDeviceKHR(instance, systemId, graphicsBinding.instance, ptrToSelectedPhysicalDevice));
-					IntPtr selectedPhysicalDevice = *(IntPtr*)ptrToSelectedPhysicalDevice;
-					Marshal.FreeHGlobal(ptrToSelectedPhysicalDevice);
+					nint selectedPhysicalDevice = 0;
+					CheckXRCall(xrGetVulkanGraphicsDeviceKHR(instance, systemId, graphicsBinding.instance, (nint)(&selectedPhysicalDevice)));
 
 					if (selectedPhysicalDevice != graphicsBinding.physicalDevice)
-					{
-						Logger.error($"The device is different than expected got {selectedPhysicalDevice} wanted {graphicsBinding.physicalDevice}");
-						return false;
-					}
+						throw new InvalidOperationException($"OpenXR selected physical device {selectedPhysicalDevice}, KSA uses {graphicsBinding.physicalDevice}.");
 
 					sessionCreateInfo.next = &graphicsBinding;//Khronos do love structure chains
 					graphicsBinding.next = null;
@@ -900,7 +909,7 @@ namespace KSA.XR
 					copyFence = VkDeviceExtensions.CreateFence(vkDevice, in fenceCreateInfo, null);
 
 					// Allocate/attach everything now. Begin only after the runtime's READY
-					// event is processed by OnFrame, including on subsequent resume cycles.
+					// event is processed on the game thread, including on resume.
 					//Define a global reference space that is LOCAL, as this will be intended as a seated/simulator experience
 					XrReferenceSpaceCreateInfo referenceSpaceCreateInfo = new XrReferenceSpaceCreateInfo();
 					referenceSpaceCreateInfo.type = XrStructureType.XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
@@ -919,29 +928,32 @@ namespace KSA.XR
 					Logger.message("Runtime Swapchain compatible formats");
 					for (int i = 0; i < formatCount; ++i)
 					{
-						var format = (VkFormat)formats[i];
-						Logger.message($"\t- {format}");
-						compatibleSwapchainVulkanFormat.Add(format);
+						var candidate = (VkFormat)formats[i];
+						Logger.message($"\t- {candidate}");
+						compatibleSwapchainVulkanFormat.Add(candidate);
 					}
 
-					var formatSelected = 0; //TODO choose a format from the list for real //TODO check the XR spec, is the first for mat in the list the "best"?
+					// KSA renders noninteger color. Respect the runtime's preference
+					// order among compatible color formats that support a blit destination.
+					const VkFormatFeatureFlags destinationFeatures = VkFormatFeatureFlags.BlitDstBit | VkFormatFeatureFlags.ColorAttachmentBit;
+					var format = compatibleSwapchainVulkanFormat.FirstOrDefault(candidate =>
+						(candidate == eyeSourceFormat || IsEyeSwapchainColorFormat(candidate)) &&
+						(renderer.PhysicalDevice.GetFormatProperties(candidate).OptimalTilingFeatures & destinationFeatures) == destinationFeatures);
+					if (format == VkFormat.Undefined)
+						throw new InvalidOperationException("OpenXR did not offer a compatible color blit format.");
 
-
-					for (int eye = 0; eye < 2; ++eye)
+					for (int eye = 0; eye < eyeRenderTargetSizes.Length; ++eye)
 					{
 						var swapchainCreateInfo = new XrSwapchainCreateInfo();
 						swapchainCreateInfo.type = XrStructureType.XR_TYPE_SWAPCHAIN_CREATE_INFO;
 						swapchainCreateInfo.usageFlags = (ulong)XrSwapchainUsageFlags.XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | (ulong)XrSwapchainUsageFlags.XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
 						swapchainCreateInfo.mipCount = 1;
 						swapchainCreateInfo.sampleCount = 1;
-						swapchainCreateInfo.format = (long)compatibleSwapchainVulkanFormat[formatSelected];
+						swapchainCreateInfo.format = (long)format;
 						swapchainCreateInfo.faceCount = 1;
 						swapchainCreateInfo.arraySize = 1;
-						swapchainCreateInfo.width = (uint)(eyeViewConfigurations[eye].recommendedImageRectWidth * pixelScale);
-						swapchainCreateInfo.height = (uint)(eyeViewConfigurations[eye].recommendedImageRectHeight * pixelScale);
-						//Save the scaled render target size.
-						eyeRenderTargetSizes[eye].X = (int)swapchainCreateInfo.width;
-						eyeRenderTargetSizes[eye].Y = (int)swapchainCreateInfo.height;
+						swapchainCreateInfo.width = (uint)eyeRenderTargetSizes[eye].X;
+						swapchainCreateInfo.height = (uint)eyeRenderTargetSizes[eye].Y;
 
 						var swapchain = new XrSwapchain();
 						CheckXRCall(xrCreateSwapchain(session, &swapchainCreateInfo, &swapchain));
@@ -959,21 +971,21 @@ namespace KSA.XR
 						for (int img = 0; img < imageCount; ++img)
 							eyeSwapchainImages[eye].Add(swapchainImageVulkan[img]);
 
-						//TODO should be able to create image view and framebuffers from those images 
-
-						Logger.message($"Allocated swapchain for eye {(EyeIndex)eye}: Format {compatibleSwapchainVulkanFormat[formatSelected]} Size {swapchainCreateInfo.width}x{swapchainCreateInfo.height}");
-
-						eyeCameras[eye] = new Camera(new int2((int)swapchainCreateInfo.width, (int)swapchainCreateInfo.height));
-
+						Logger.message($"Allocated XR {(EyeIndex)eye} swapchain {swapchainCreateInfo.width}x{swapchainCreateInfo.height} ({format}).");
 					}
 				}
-
-				var eyeRenderTargetSize = eyeRenderTargetSizes[0];
 
 				AttachActions();
 				RequestControllerModelRefresh();
 				fbNextPropertiesPoll = 0;
-
+				stereoTransferFailed = false;
+				loggedFirstStereoFrame = false;
+#if DEBUG
+				loggedNativeEyeCompletion = false;
+				if (RenderEyeViewportsOnly)
+					Brutal.Logging.DefaultCategory.Log.Info("[KSA_XR] Starting the eye viewport diagnostic with empty XR frames.");
+#endif
+				lastStereoError = null;
 
 				return true;
 			}
@@ -988,9 +1000,16 @@ namespace KSA.XR
 					try { DestroySession(); }
 					catch (Exception cleanup) { Logger.error($"Cleaning up failed XR session setup: {cleanup}"); }
 				}
+				else xrViewports.Release();
 				return false;
 			}
 		}
+
+		private static bool IsEyeSwapchainColorFormat(VkFormat format) => format is
+			VkFormat.R8G8B8A8SRGB or VkFormat.B8G8R8A8SRGB or
+			VkFormat.R8G8B8A8UNorm or VkFormat.B8G8R8A8UNorm or
+			VkFormat.A2R10G10B10UNormPack32 or VkFormat.A2B10G10R10UNormPack32 or
+			VkFormat.R16G16B16A16SFloat;
 
 		private unsafe XrPath xrPath(string str)
 		{
@@ -1053,172 +1072,6 @@ namespace KSA.XR
 			return result == XrResult.XR_SUCCESS;
 		}
 
-		static HashSet<XrResult> waitSwapchainFailsafe = new HashSet<XrResult>
-			{
-				XrResult.XR_TIMEOUT_EXPIRED
-			};
-
-
-		bool frameInFlight = false;
-		bool[] hasEye = { false, false };
-
-		private void ResetRenderingStateTracking()
-		{
-			frameInFlight = hasEye[0] = hasEye[1] = false;
-		}
-
-		public unsafe void OnFrame(double time)
-		{
-			try
-			{
-				if (instance.Handle == 0) return;
-				// Poll even while stopped: IDLE -> READY resumes the existing session.
-				HandleAllPendingXREvents();
-				if (!hasSessionBegan) return;
-				if (vkInstance == null)
-					throw new Exception("Vulkan Instance not set");
-				if (vkDevice == null)
-					throw new Exception("Vulkan Device not set");
-				if (vkQueue == null)
-					throw new Exception("Vulkan Queue not set");
-
-				if (hasSessionBegan)
-				{
-					if (XrViewports.Instance.CurrentRenderState == XrViewports.RenderHackPasses.NormalGame && frameInFlight && (hasEye[0] && hasEye[1]))
-					{
-						fixed (XrCompositionLayerProjectionView* ptr = layerProjectionViews)
-						{
-							EndAndSubmitFrame((hasEye[0] && hasEye[1]) ? ptr : null, xrDisplayTime);
-							frameInFlight = false;
-							hasEye[0] = hasEye[1] = false;
-						}
-					}
-
-					if (XrViewports.Instance.CurrentRenderState == XrViewports.RenderHackPasses.NormalGame && !frameInFlight)
-					{
-						var frameState = SynchronizeAndBeginFrame();
-						xrDisplayTime = frameState.predictedDisplayTime;
-						frameInFlight = true;
-						if (!frameState.shouldRender)
-						{
-							try { EndAndSubmitFrame(null, xrDisplayTime); }
-							finally { ResetSessionFrameState(); }
-							return;
-						}
-						try { LocateViewsAndActionSpaces(xrDisplayTime); }
-						catch
-						{
-							// No eye images have been acquired yet. Close this begun frame
-							// so a temporary tracking error cannot strand its call sequence.
-							try { EndAndSubmitFrame(null, xrDisplayTime); }
-							finally { ResetSessionFrameState(); }
-							throw;
-						}
-					}
-
-					//Roll through each eye view, and progress through their swapchain images in the order the runtime requests
-					if (XrViewports.Instance.CurrentRenderState == XrViewports.RenderHackPasses.XR && frameInFlight)
-					{
-						var eye = (int)XrViewports.Instance.CurrentXREye;
-						var otherEye = eye == 0 ? 1 : 0;
-						// Validate the mapping before acquiring an XR image, so invalid
-						// dimensions/FOV cannot leave an acquired image waiting for release.
-						var sourceRectangle = XrFovMapping.SourceRectangle(symetricalEyeFov[eye], submittedEyeFov[eye], Program.MainViewport.Size);
-
-
-#pragma warning disable CA2014 // Do not use stackalloc in loops
-
-						uint index = 0xFFFFFFFF;
-						//obtain swapchain image for current frame
-						var swapchainImageAcquireInfo = new XrSwapchainImageAcquireInfo();
-						swapchainImageAcquireInfo.type = XrStructureType.XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO;
-						CheckXRCall(xrAcquireSwapchainImage(eyeSwapchains[eye], &swapchainImageAcquireInfo, &index));
-
-						var swapchainWaitInfo = new XrSwapchainImageWaitInfo();
-						swapchainWaitInfo.type = XrStructureType.XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO;
-						swapchainWaitInfo.timeout = 1000; //We allow to wait up to 1000 nanoseconds for runtime to finish using swapchain image
-						var waitResult = CheckXRCall(xrWaitSwapchainImage(eyeSwapchains[eye], &swapchainWaitInfo), waitSwapchainFailsafe);
-
-						if (waitResult == XrResult.XR_SUCCESS)
-						{
-							var eyeSwpachainImage = eyeSwapchainImages[eye][(int)index];
-							var eyeSwapchainVkImage = new VkImage(eyeSwpachainImage.image);
-							var eyeSwapchainImageSize = new int2(eyeRenderTargetSizes[eye].X, eyeRenderTargetSizes[eye].Y);
-
-							/*
-							 * Now that all the boiler plate is put in place, it is time to start worrying about pushing pixels...!
-							 *
-							 * The above handle is a VkImage that is owned by the XR runtime we have been "allowed to touch"
-							 * for the duration of time between the successful call to xrWaitSwapchainImage, up to when we call xrReleaseSwapchainImage()
-							 *
-							 * There are two options ahead:
-							 *
-							 *   1. We can make BRUTAL immediately render a viewport with the above image as the color attachment. (We also can (and should) also request 
-							 *      the alloation of a depth texture from the OpenXR runtime. We can even submit it to the compositor. Oculus Time/Spwacewarp technology can 
-							 *      make use of it for example).
-							 *
-							 *   2. We cannot do the above easilly, but we can get access to a VkImage onwed by BRUTAL, in that case we can use the runtime's image as a
-							 *      TRANSFER_DST target, and push a copy command to the same Graphcis Queue that we gave the OpenXR runtime access. To do this properly,
-							 *      we would need to change the Swapchain image alloation to already have the right memory layout (to avoid putting an extra barrier) and 
-							 *      eat the cost of the extra VRAM and copy work. Not great, not terrible. Note: This also means that we need to create a command pool,
-							 *      and allocate a couple of command buffer for this work prioro to entering this hot loop, I suppose.
-							 *
-							 * At the time of writing this, I have **no idea** how I am going to get images out of the rest of the game and into this framebuffer... ^^'
-							 *
-							 * Solution #1 is better technically, but the game engine is probably not able to provide these features without a lot of hacking, and I would try to keep
-							 * the surface of mandatory runtime patches as small as possible. The least I do, the least it can break by a game update.
-							 * 
-							 * Solution #2 is actually pretty straightfoward as long as a KSA.Viewport is availble, and assuming the games renders it properly. 
-							 * The main winodw is such Viewport.
-							 * 
-							 * As a POC the following obtains backbuffer of main game viewport, and just blit it as-is onto the OpenXR swapchain.
-							 * 
-							 * On top of that, we are instrumenting the renderer with a state machine to render first a normal frame of the game, then a frame for
-							 * each of the eye views of the OpenXR system.
-							 */
-
-							//This is a placeholder so that we have *something* to display
-							BlitMainViewIntoXrSwapchainImage(eyeSwapchainVkImage, eyeSwapchainImageSize, sourceRectangle);
-						}
-						else
-						{
-							//TODO how are we supposed to handle timeout when acquirering OpenXR swapchain image. Do we retry? Do we discard the frame?
-						}
-
-						//When we are finished with the image, we can release it so the runtime can start ingesting it
-						var swapchainImageReleaseInfo = new XrSwapchainImageReleaseInfo();
-						swapchainImageReleaseInfo.type = XrStructureType.XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
-						CheckXRCall(xrReleaseSwapchainImage(eyeSwapchains[eye], &swapchainImageReleaseInfo));
-
-						XrCompositionLayerProjectionView layer = new XrCompositionLayerProjectionView();
-						layer.type = XrStructureType.XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
-						layer.pose = EyeViews[eye].pose;
-
-						// This FOV describes the pixels copied above. Changing only the
-						// layer metadata would misalign the two eyes on fixed-FOV runtimes.
-						layer.fov = submittedEyeFov[eye];
-
-						layer.subImage.swapchain = eyeSwapchains[eye];
-						layer.subImage.imageRect.extent.width = eyeRenderTargetSizes[eye].X;
-						layer.subImage.imageRect.extent.height = eyeRenderTargetSizes[eye].Y;
-
-
-						layerProjectionViews[eye] = layer;
-
-						hasEye[eye] = true;
-					}
-
-#pragma warning restore CA2014 // Do not use stackalloc in loops
-
-					XrViewports.Instance.RenderFinished();
-				}
-			}
-			catch (Exception e)
-			{
-				Logger.error(e.ToString());
-			}
-		}
-
 		private unsafe XrFrameState SynchronizeAndBeginFrame()
 		{
 			var frameState = new XrFrameState();
@@ -1226,11 +1079,13 @@ namespace KSA.XR
 
 			var waitFrameInfo = new XrFrameWaitInfo();
 			waitFrameInfo.type = XrStructureType.XR_TYPE_FRAME_WAIT_INFO;
-			CheckXRCall(xrWaitFrame(session, &waitFrameInfo, &frameState));
+			var waitResult = CheckXRCall(xrWaitFrame(session, &waitFrameInfo, &frameState), sessionLossAllowedResults);
 
 			var frameBeginInfo = new XrFrameBeginInfo();
 			frameBeginInfo.type = XrStructureType.XR_TYPE_FRAME_BEGIN_INFO;
-			CheckXRCall(xrBeginFrame(session, &frameBeginInfo), frameBeginAllowedResults);
+			var beginResult = CheckXRCall(xrBeginFrame(session, &frameBeginInfo), frameBeginAllowedResults);
+			if (waitResult == XrResult.XR_SESSION_LOSS_PENDING || beginResult == XrResult.XR_SESSION_LOSS_PENDING)
+				frameState.shouldRender = false;
 			return frameState;
 		}
 
@@ -1252,16 +1107,17 @@ namespace KSA.XR
 			else
 				frameEndInfo.layerCount = 0;
 
-			frameEndInfo.layers = (XrCompositionLayerBaseHeader**)layers;
+			frameEndInfo.layers = projectionLayerViews != null ? (XrCompositionLayerBaseHeader**)layers : null;
 			frameEndInfo.environmentBlendMode = XrEnvironmentBlendMode.XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
 			frameEndInfo.displayTime = displayTime;
-			CheckXRCall(xrEndFrame(session, &frameEndInfo));
+			CheckXRCall(xrEndFrame(session, &frameEndInfo), sessionLossAllowedResults);
 		}
 
-		private void LocateViewsAndActionSpaces(long displayTime)
+		private bool LocateViewsAndActionSpaces(long displayTime)
 		{
-			LocateViews(displayTime);
+			if (!LocateViews(displayTime)) return false;
 			LocateActionSpaces(displayTime);
+			return true;
 		}
 
 		private unsafe void LocateActionSpaces(long displayTime)
@@ -1291,7 +1147,7 @@ namespace KSA.XR
 			}
 		}
 
-		private unsafe void LocateViews(long displayTime)
+		private unsafe bool LocateViews(long displayTime)
 		{
 			//locate views
 			var viewState = new XrViewState();
@@ -1304,8 +1160,11 @@ namespace KSA.XR
 			viewLocateInfo.type = XrStructureType.XR_TYPE_VIEW_LOCATE_INFO;
 			viewLocateInfo.displayTime = displayTime;
 			viewLocateInfo.space = applicationLocalSpace;
-			viewLocateInfo.viewConfigurationType = XrViewConfigurationType.XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-			CheckXRCall(xrLocateViews(session, &viewLocateInfo, &viewState, 2, &viewCount, views));
+			viewLocateInfo.viewConfigurationType = viewConfigurationType;
+			var result = CheckXRCall(xrLocateViews(session, &viewLocateInfo, &viewState, 2, &viewCount, views), sessionLossAllowedResults);
+			const ulong validPose = (ulong)(XrViewStateFlags.XR_VIEW_STATE_POSITION_VALID_BIT | XrViewStateFlags.XR_VIEW_STATE_ORIENTATION_VALID_BIT);
+			if (result == XrResult.XR_SESSION_LOSS_PENDING || viewCount != 2 || (viewState.viewStateFlags & validPose) != validPose)
+				return false;
 
 			var sharedSymmetricFov = ComputeBothEyesSymetricalFov(views[0].fov, views[1].fov);
 			symetricalEyeFov[0] = sharedSymmetricFov;
@@ -1317,521 +1176,23 @@ namespace KSA.XR
 			submittedEyeFov[0] = useNativeFov ? views[0].fov : sharedSymmetricFov;
 			submittedEyeFov[1] = useNativeFov ? views[1].fov : sharedSymmetricFov;
 
-			for (int i = 0; i < viewCount; ++i)
+			for (int i = 0; i < eyeViews.Length; ++i)
 			{
 				eyeViews[i] = views[i];
-				var view = views[i];
-				var eye = (EyeIndex)i;
-				eyeViewPoses[i] = new XrPosef();
-				if (0 != (viewState.viewStateFlags & (ulong)(XrViewStateFlags.XR_VIEW_STATE_POSITION_VALID_BIT | XrViewStateFlags.XR_VIEW_STATE_POSITION_TRACKED_BIT)))
-					eyeViewPoses[i].position = view.pose.position;
-
-				if (0 != (viewState.viewStateFlags & (ulong)(XrViewStateFlags.XR_VIEW_STATE_ORIENTATION_VALID_BIT | XrViewStateFlags.XR_VIEW_STATE_ORIENTATION_TRACKED_BIT)))
-					eyeViewPoses[i].orientation = view.pose.orientation;
+				eyeViewPoses[i] = views[i].pose;
 			}
-		}
-
-		/// <summary>
-		/// Copies the contents of the main view's offscreen render target into the specified Vulkan swapchain image for XR
-		/// rendering.
-		/// </summary>
-		/// <remarks>This method performs Vulkan image memory barrier transitions to ensure correct image layouts for
-		/// the blit operation. The caller must ensure that the offscreen target is valid before invoking this
-		/// method.</remarks>
-		/// <param name="eyeSwapchainVkImage">The Vulkan image representing the destination swapchain target for the XR eye view.</param>
-		/// <param name="eyeSwapchainImageSize">The dimensions of the destination swapchain image, specified as an integer vector.</param>
-		/// <param name="sourceRectangle">Pixel bounds within the symmetric render corresponding to the submitted FOV.</param>
-		/// <exception cref="Exception">Thrown if the offscreen render target cannot be acquired as the source for the copy operation.</exception>
-		private unsafe void BlitMainViewIntoXrSwapchainImage(VkImage eyeSwapchainVkImage, int2 eyeSwapchainImageSize, (int2 Min, int2 Max) sourceRectangle)
-		{
-			var pinstance = Program.Instance;
-			var viewport = Program.MainViewport;
-			var target = viewport.OffscreenTarget;
-			if (target == null)
-				throw new Exception("Cannot acquire offscreen target for copy source");
-			var sourceImage = target.ColorImage.Image;
-
-			var originalCamera = viewport.BaseCamera;
-
-			//TODO All of those vulkan structures can probably be allocated just once, to put them outisde this hot path
-			var sourceToTransferBarrier = new VkImageMemoryBarrier();
-			sourceToTransferBarrier.SrcAccessMask = VkAccessFlags.ColorAttachmentWriteBit;
-			sourceToTransferBarrier.DstAccessMask = VkAccessFlags.TransferReadBit;
-			sourceToTransferBarrier.OldLayout = VkImageLayout.ColorAttachmentOptimal;
-			sourceToTransferBarrier.NewLayout = VkImageLayout.TransferSrcOptimal;
-			sourceToTransferBarrier.SrcQueueFamilyIndex = -1;
-			sourceToTransferBarrier.DstQueueFamilyIndex = -1;
-			sourceToTransferBarrier.Image = sourceImage;
-			sourceToTransferBarrier.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			sourceToTransferBarrier.SubresourceRange.BaseMipLevel = 0;
-			sourceToTransferBarrier.SubresourceRange.LevelCount = 1;
-			sourceToTransferBarrier.SubresourceRange.BaseArrayLayer = 0;
-			sourceToTransferBarrier.SubresourceRange.LayerCount = 1;
-
-			var destToTransferBarrier = new VkImageMemoryBarrier();
-			destToTransferBarrier.SrcAccessMask = VkAccessFlags.None;
-			destToTransferBarrier.DstAccessMask = VkAccessFlags.TransferWriteBit;
-			destToTransferBarrier.OldLayout = VkImageLayout.ColorAttachmentOptimal;
-			destToTransferBarrier.NewLayout = VkImageLayout.TransferDstOptimal;
-			destToTransferBarrier.SrcQueueFamilyIndex = -1;
-			destToTransferBarrier.DstQueueFamilyIndex = -1;
-			destToTransferBarrier.Image = eyeSwapchainVkImage;
-			destToTransferBarrier.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			destToTransferBarrier.SubresourceRange.BaseMipLevel = 0;
-			destToTransferBarrier.SubresourceRange.LevelCount = 1;
-			destToTransferBarrier.SubresourceRange.BaseArrayLayer = 0;
-			destToTransferBarrier.SubresourceRange.LayerCount = 1;
-
-			var sourceBackToColorBarrier = new VkImageMemoryBarrier();
-			sourceBackToColorBarrier.SrcAccessMask = VkAccessFlags.TransferReadBit;
-			sourceBackToColorBarrier.DstAccessMask = VkAccessFlags.ColorAttachmentWriteBit;
-			sourceBackToColorBarrier.OldLayout = VkImageLayout.TransferSrcOptimal;
-			sourceBackToColorBarrier.NewLayout = VkImageLayout.ColorAttachmentOptimal;
-			sourceBackToColorBarrier.SrcQueueFamilyIndex = -1;
-			sourceBackToColorBarrier.DstQueueFamilyIndex = -1;
-			sourceBackToColorBarrier.Image = sourceImage;
-			sourceBackToColorBarrier.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			sourceBackToColorBarrier.SubresourceRange.BaseMipLevel = 0;
-			sourceBackToColorBarrier.SubresourceRange.LevelCount = 1;
-			sourceBackToColorBarrier.SubresourceRange.BaseArrayLayer = 0;
-			sourceBackToColorBarrier.SubresourceRange.LayerCount = 1;
-
-			var destToColorBarrier = new VkImageMemoryBarrier();
-			destToColorBarrier.SrcAccessMask = VkAccessFlags.TransferWriteBit;
-			destToColorBarrier.DstAccessMask = VkAccessFlags.MemoryReadBit;
-			destToColorBarrier.OldLayout = VkImageLayout.TransferDstOptimal;
-			destToColorBarrier.NewLayout = VkImageLayout.ColorAttachmentOptimal;
-			destToColorBarrier.SrcQueueFamilyIndex = -1;
-			destToColorBarrier.DstQueueFamilyIndex = -1;
-			destToColorBarrier.Image = eyeSwapchainVkImage;
-			destToColorBarrier.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			destToColorBarrier.SubresourceRange.BaseMipLevel = 0;
-			destToColorBarrier.SubresourceRange.LevelCount = 1;
-			destToColorBarrier.SubresourceRange.BaseArrayLayer = 0;
-			destToColorBarrier.SubresourceRange.LayerCount = 1;
-
-			var blitRegion = new VkImageBlit();
-			blitRegion.SrcSubresource.AspectMask = VkImageAspectFlags.ColorBit;
-			blitRegion.SrcSubresource.MipLevel = 0;
-			blitRegion.SrcSubresource.BaseArrayLayer = 0;
-			blitRegion.SrcSubresource.LayerCount = 1;
-			blitRegion.DstSubresource.AspectMask = VkImageAspectFlags.ColorBit;
-			blitRegion.DstSubresource.MipLevel = 0;
-			blitRegion.DstSubresource.BaseArrayLayer = 0;
-			blitRegion.DstSubresource.LayerCount = 1;
-			blitRegion.SrcOffsets[0] = new VkOffset3D();
-			blitRegion.SrcOffsets[0].X = sourceRectangle.Min.X;
-			blitRegion.SrcOffsets[0].Y = sourceRectangle.Min.Y;
-			blitRegion.SrcOffsets[1] = new VkOffset3D();
-			blitRegion.SrcOffsets[1].X = sourceRectangle.Max.X;
-			blitRegion.SrcOffsets[1].Y = sourceRectangle.Max.Y;
-			blitRegion.SrcOffsets[1].Z = 1;
-			blitRegion.DstOffsets[0] = new VkOffset3D();
-			blitRegion.DstOffsets[1] = new VkOffset3D();
-			blitRegion.DstOffsets[1].X = eyeSwapchainImageSize.X;
-			blitRegion.DstOffsets[1].Y = eyeSwapchainImageSize.Y;
-			blitRegion.DstOffsets[1].Z = 1;
-
-
-			Span<VkFence> fencesToReset = stackalloc VkFence[1];
-			fencesToReset[0] = copyFence;
-			vkDevice.ResetFences(fencesToReset);
-			copyCommandBuffer.Reset(VkCommandBufferResetFlags.None);
-
-			var beginInfo = new VkCommandBufferBeginInfo();
-			beginInfo.Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit;
-			copyCommandBuffer.Begin(beginInfo);
-
-			//Transition the memory layout of both texture as source and destination for copy
-			Span<VkImageMemoryBarrier> imageBarriers = stackalloc VkImageMemoryBarrier[1];
-			imageBarriers[0] = sourceToTransferBarrier;
-			copyCommandBuffer.PipelineBarrier(
-				VkPipelineStageFlags.ColorAttachmentOutputBit,
-				VkPipelineStageFlags.TransferBit,
-				VkDependencyFlags.None,
-				default,
-				default,
-				imageBarriers);
-			imageBarriers[0] = destToTransferBarrier;
-			copyCommandBuffer.PipelineBarrier(
-				VkPipelineStageFlags.TopOfPipeBit,
-				VkPipelineStageFlags.TransferBit,
-				VkDependencyFlags.None,
-				default,
-				default,
-				imageBarriers);
-
-			//BLIT one onto the other
-			Span<VkImageBlit> blitRegions = stackalloc VkImageBlit[1];
-			blitRegions[0] = blitRegion;
-			copyCommandBuffer.BlitImage(
-				sourceImage,
-				VkImageLayout.TransferSrcOptimal,
-				eyeSwapchainVkImage,
-				VkImageLayout.TransferDstOptimal,
-				blitRegions,
-				VkFilter.Linear);
-
-			//Restore source back to a color attachment
-			imageBarriers[0] = sourceBackToColorBarrier;
-			copyCommandBuffer.PipelineBarrier(
-				VkPipelineStageFlags.TransferBit,
-				VkPipelineStageFlags.ColorAttachmentOutputBit,
-				VkDependencyFlags.None,
-				default,
-				default,
-				imageBarriers);
-			imageBarriers[0] = destToColorBarrier;
-			copyCommandBuffer.PipelineBarrier(
-				VkPipelineStageFlags.TransferBit,
-				VkPipelineStageFlags.BottomOfPipeBit,
-				VkDependencyFlags.None,
-				default,
-				default,
-				imageBarriers);
-
-			copyCommandBuffer.End();
-
-			//Do the work
-			var submitInfo = new VkSubmitInfo();
-			var bufferArray = stackalloc VkCommandBuffer[1];
-			bufferArray[0] = copyCommandBuffer.Handle;
-			submitInfo.CommandBuffers = bufferArray;
-			submitInfo.CommandBufferCount = 1;
-			Span<VkSubmitInfo> submitInfos = stackalloc VkSubmitInfo[1];
-			submitInfos[0] = submitInfo;
-			vkQueue.Submit(submitInfos, copyFence);
-
-			//Make sure it's done
-			vkDevice.WaitForFences(fencesToReset, true, (nint)(-1)); //TODO define a constant for C limits.h UNIT_MAX, if we need this more than once.
-		}
-
-		public bool EnsureDesktopCompositeBuffer(int2 size, VkFormat format)
-		{
-			try
-			{
-				if (vkDevice == null)
-					return false;
-
-				if (hasDesktopCompositeBuffer &&
-					desktopCompositeBufferImage.VkHandle != 0 &&
-					desktopCompositeBufferSize.X == size.X &&
-					desktopCompositeBufferSize.Y == size.Y &&
-					desktopCompositeBufferFormat == format)
-				{
-					return true;
-				}
-
-				DestroyDesktopCompositeBuffer();
-
-				var imageCreateInfo = new VkImageCreateInfo();
-				imageCreateInfo.ImageType = VkImageType._2D;
-				imageCreateInfo.Format = format;
-				imageCreateInfo.Extent = new VkExtent3D(size.X, size.Y, 1);
-				imageCreateInfo.MipLevels = 1;
-				imageCreateInfo.ArrayLayers = 1;
-				imageCreateInfo.Samples = (VkSampleCountFlags)1;
-				imageCreateInfo.Tiling = VkImageTiling.Optimal;
-				imageCreateInfo.Usage = Brutal.VulkanApi.VkImageUsageFlags.TransferSrcBit | Brutal.VulkanApi.VkImageUsageFlags.TransferDstBit;
-				imageCreateInfo.SharingMode = VkSharingMode.Exclusive;
-				imageCreateInfo.InitialLayout = VkImageLayout.Undefined;
-				desktopCompositeBufferImage = VkDeviceExtensions.CreateImage(vkDevice, ref imageCreateInfo, null);
-
-				desktopCompositeBufferMemory = DeviceExtensions.AllocateMemory(
-					vkDevice,
-					vkDevice.PhysicalDevice,
-					desktopCompositeBufferImage,
-					VkMemoryPropertyFlags.DeviceLocalBit,
-					null);
-
-				VkDeviceExtensions.BindImageMemory(vkDevice, desktopCompositeBufferImage, desktopCompositeBufferMemory, (Brutal.ByteSize64)0);
-
-				desktopCompositeBufferSize = size;
-				desktopCompositeBufferFormat = format;
-				desktopCompositeBufferLayout = VkImageLayout.Undefined;
-				hasDesktopCompositeBuffer = true;
-				Logger.message($"Allocated desktop composite buffer {size.X}x{size.Y}, format {format}");
-				return true;
-			}
-			catch (Exception e)
-			{
-				Logger.error($"Failed to create desktop composite buffer: {e}");
-				DestroyDesktopCompositeBuffer();
-				return false;
-			}
-		}
-
-		private bool HasValidCopyContext()
-		{
-			if (vkDevice == null || vkQueue == null)
-				return false;
-
-			if (copyCommandPool.VkHandle == 0 || copyCommandBuffer.VkHandle == 0 || copyFence.VkHandle == 0)
-			{
-				Logger.warning("Desktop composite buffer helper called before copy command resources were initialized.");
-				return false;
-			}
-
 			return true;
-		}
-
-		public bool UpdateDesktopCompositeBuffer(VkImage sourceImage, int2 sourceSize, VkFormat sourceFormat, VkImageLayout sourceCurrentLayout = VkImageLayout.ColorAttachmentOptimal)
-		{
-			if (!EnsureDesktopCompositeBuffer(sourceSize, sourceFormat))
-				return false;
-
-			if (!HasValidCopyContext())
-				return false;
-
-			var sourceToTransferBarrier = new VkImageMemoryBarrier();
-			sourceToTransferBarrier.SrcAccessMask = VkAccessFlags.ColorAttachmentWriteBit;
-			sourceToTransferBarrier.DstAccessMask = VkAccessFlags.TransferReadBit;
-			sourceToTransferBarrier.OldLayout = sourceCurrentLayout;
-			sourceToTransferBarrier.NewLayout = VkImageLayout.TransferSrcOptimal;
-			sourceToTransferBarrier.SrcQueueFamilyIndex = -1;
-			sourceToTransferBarrier.DstQueueFamilyIndex = -1;
-			sourceToTransferBarrier.Image = sourceImage;
-			sourceToTransferBarrier.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			sourceToTransferBarrier.SubresourceRange.BaseMipLevel = 0;
-			sourceToTransferBarrier.SubresourceRange.LevelCount = 1;
-			sourceToTransferBarrier.SubresourceRange.BaseArrayLayer = 0;
-			sourceToTransferBarrier.SubresourceRange.LayerCount = 1;
-
-			var sourceBackBarrier = new VkImageMemoryBarrier();
-			sourceBackBarrier.SrcAccessMask = VkAccessFlags.TransferReadBit;
-			sourceBackBarrier.DstAccessMask = VkAccessFlags.ColorAttachmentWriteBit;
-			sourceBackBarrier.OldLayout = VkImageLayout.TransferSrcOptimal;
-			sourceBackBarrier.NewLayout = sourceCurrentLayout;
-			sourceBackBarrier.SrcQueueFamilyIndex = -1;
-			sourceBackBarrier.DstQueueFamilyIndex = -1;
-			sourceBackBarrier.Image = sourceImage;
-			sourceBackBarrier.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			sourceBackBarrier.SubresourceRange.BaseMipLevel = 0;
-			sourceBackBarrier.SubresourceRange.LevelCount = 1;
-			sourceBackBarrier.SubresourceRange.BaseArrayLayer = 0;
-			sourceBackBarrier.SubresourceRange.LayerCount = 1;
-
-			var holdToTransferDst = new VkImageMemoryBarrier();
-			holdToTransferDst.SrcAccessMask = VkAccessFlags.None;
-			holdToTransferDst.DstAccessMask = VkAccessFlags.TransferWriteBit;
-			holdToTransferDst.OldLayout = desktopCompositeBufferLayout;
-			holdToTransferDst.NewLayout = VkImageLayout.TransferDstOptimal;
-			holdToTransferDst.SrcQueueFamilyIndex = -1;
-			holdToTransferDst.DstQueueFamilyIndex = -1;
-			holdToTransferDst.Image = desktopCompositeBufferImage;
-			holdToTransferDst.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			holdToTransferDst.SubresourceRange.BaseMipLevel = 0;
-			holdToTransferDst.SubresourceRange.LevelCount = 1;
-			holdToTransferDst.SubresourceRange.BaseArrayLayer = 0;
-			holdToTransferDst.SubresourceRange.LayerCount = 1;
-
-			var holdToTransferSrc = new VkImageMemoryBarrier();
-			holdToTransferSrc.SrcAccessMask = VkAccessFlags.TransferWriteBit;
-			holdToTransferSrc.DstAccessMask = VkAccessFlags.TransferReadBit;
-			holdToTransferSrc.OldLayout = VkImageLayout.TransferDstOptimal;
-			holdToTransferSrc.NewLayout = VkImageLayout.TransferSrcOptimal;
-			holdToTransferSrc.SrcQueueFamilyIndex = -1;
-			holdToTransferSrc.DstQueueFamilyIndex = -1;
-			holdToTransferSrc.Image = desktopCompositeBufferImage;
-			holdToTransferSrc.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			holdToTransferSrc.SubresourceRange.BaseMipLevel = 0;
-			holdToTransferSrc.SubresourceRange.LevelCount = 1;
-			holdToTransferSrc.SubresourceRange.BaseArrayLayer = 0;
-			holdToTransferSrc.SubresourceRange.LayerCount = 1;
-
-			var blitRegion = new VkImageBlit();
-			blitRegion.SrcSubresource.AspectMask = VkImageAspectFlags.ColorBit;
-			blitRegion.SrcSubresource.MipLevel = 0;
-			blitRegion.SrcSubresource.BaseArrayLayer = 0;
-			blitRegion.SrcSubresource.LayerCount = 1;
-			blitRegion.DstSubresource.AspectMask = VkImageAspectFlags.ColorBit;
-			blitRegion.DstSubresource.MipLevel = 0;
-			blitRegion.DstSubresource.BaseArrayLayer = 0;
-			blitRegion.DstSubresource.LayerCount = 1;
-			blitRegion.SrcOffsets[0] = new VkOffset3D();
-			blitRegion.SrcOffsets[1] = new VkOffset3D(sourceSize.X, sourceSize.Y, 1);
-			blitRegion.DstOffsets[0] = new VkOffset3D();
-			blitRegion.DstOffsets[1] = new VkOffset3D(desktopCompositeBufferSize.X, desktopCompositeBufferSize.Y, 1);
-
-			Span<VkFence> fencesToReset = stackalloc VkFence[1];
-			fencesToReset[0] = copyFence;
-			vkDevice.ResetFences(fencesToReset);
-			copyCommandBuffer.Reset(VkCommandBufferResetFlags.None);
-
-			var beginInfo = new VkCommandBufferBeginInfo();
-			beginInfo.Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit;
-			copyCommandBuffer.Begin(beginInfo);
-
-			Span<VkImageMemoryBarrier> imageBarriers = stackalloc VkImageMemoryBarrier[1];
-			imageBarriers[0] = sourceToTransferBarrier;
-			copyCommandBuffer.PipelineBarrier(VkPipelineStageFlags.ColorAttachmentOutputBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, default, default, imageBarriers);
-			imageBarriers[0] = holdToTransferDst;
-			copyCommandBuffer.PipelineBarrier(VkPipelineStageFlags.TopOfPipeBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, default, default, imageBarriers);
-
-			Span<VkImageBlit> blitRegions = stackalloc VkImageBlit[1];
-			blitRegions[0] = blitRegion;
-			copyCommandBuffer.BlitImage(sourceImage, VkImageLayout.TransferSrcOptimal, desktopCompositeBufferImage, VkImageLayout.TransferDstOptimal, blitRegions, VkFilter.Nearest);
-
-			imageBarriers[0] = sourceBackBarrier;
-			copyCommandBuffer.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.ColorAttachmentOutputBit, VkDependencyFlags.None, default, default, imageBarriers);
-			imageBarriers[0] = holdToTransferSrc;
-			copyCommandBuffer.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, default, default, imageBarriers);
-
-			copyCommandBuffer.End();
-
-			unsafe
-			{
-				var submitInfo = new VkSubmitInfo();
-				var bufferArray = stackalloc VkCommandBuffer[1];
-				bufferArray[0] = copyCommandBuffer.Handle;
-				submitInfo.CommandBuffers = bufferArray;
-				submitInfo.CommandBufferCount = 1;
-				Span<VkSubmitInfo> submitInfos = stackalloc VkSubmitInfo[1];
-				submitInfos[0] = submitInfo;
-				vkQueue.Submit(submitInfos, copyFence);
-			}
-			vkDevice.WaitForFences(fencesToReset, true, (nint)(-1));
-
-			desktopCompositeBufferLayout = VkImageLayout.TransferSrcOptimal;
-			return true;
-		}
-
-		public bool BlitDesktopCompositeBufferTo(VkImage destinationImage, int2 destinationSize, VkImageLayout destinationCurrentLayout = VkImageLayout.ColorAttachmentOptimal)
-		{
-			if (!hasDesktopCompositeBuffer || desktopCompositeBufferImage.VkHandle == 0)
-				return false;
-			if (!HasValidCopyContext())
-				return false;
-
-			var holdToTransferSrc = new VkImageMemoryBarrier();
-			holdToTransferSrc.SrcAccessMask = VkAccessFlags.None;
-			holdToTransferSrc.DstAccessMask = VkAccessFlags.TransferReadBit;
-			holdToTransferSrc.OldLayout = desktopCompositeBufferLayout;
-			holdToTransferSrc.NewLayout = VkImageLayout.TransferSrcOptimal;
-			holdToTransferSrc.SrcQueueFamilyIndex = -1;
-			holdToTransferSrc.DstQueueFamilyIndex = -1;
-			holdToTransferSrc.Image = desktopCompositeBufferImage;
-			holdToTransferSrc.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			holdToTransferSrc.SubresourceRange.BaseMipLevel = 0;
-			holdToTransferSrc.SubresourceRange.LevelCount = 1;
-			holdToTransferSrc.SubresourceRange.BaseArrayLayer = 0;
-			holdToTransferSrc.SubresourceRange.LayerCount = 1;
-
-			var destToTransferBarrier = new VkImageMemoryBarrier();
-			destToTransferBarrier.SrcAccessMask = VkAccessFlags.ColorAttachmentWriteBit;
-			destToTransferBarrier.DstAccessMask = VkAccessFlags.TransferWriteBit;
-			destToTransferBarrier.OldLayout = destinationCurrentLayout;
-			destToTransferBarrier.NewLayout = VkImageLayout.TransferDstOptimal;
-			destToTransferBarrier.SrcQueueFamilyIndex = -1;
-			destToTransferBarrier.DstQueueFamilyIndex = -1;
-			destToTransferBarrier.Image = destinationImage;
-			destToTransferBarrier.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			destToTransferBarrier.SubresourceRange.BaseMipLevel = 0;
-			destToTransferBarrier.SubresourceRange.LevelCount = 1;
-			destToTransferBarrier.SubresourceRange.BaseArrayLayer = 0;
-			destToTransferBarrier.SubresourceRange.LayerCount = 1;
-
-			var destBackBarrier = new VkImageMemoryBarrier();
-			destBackBarrier.SrcAccessMask = VkAccessFlags.TransferWriteBit;
-			destBackBarrier.DstAccessMask = VkAccessFlags.ColorAttachmentWriteBit;
-			destBackBarrier.OldLayout = VkImageLayout.TransferDstOptimal;
-			destBackBarrier.NewLayout = destinationCurrentLayout;
-			destBackBarrier.SrcQueueFamilyIndex = -1;
-			destBackBarrier.DstQueueFamilyIndex = -1;
-			destBackBarrier.Image = destinationImage;
-			destBackBarrier.SubresourceRange.AspectMask = VkImageAspectFlags.ColorBit;
-			destBackBarrier.SubresourceRange.BaseMipLevel = 0;
-			destBackBarrier.SubresourceRange.LevelCount = 1;
-			destBackBarrier.SubresourceRange.BaseArrayLayer = 0;
-			destBackBarrier.SubresourceRange.LayerCount = 1;
-
-			var blitRegion = new VkImageBlit();
-			blitRegion.SrcSubresource.AspectMask = VkImageAspectFlags.ColorBit;
-			blitRegion.SrcSubresource.MipLevel = 0;
-			blitRegion.SrcSubresource.BaseArrayLayer = 0;
-			blitRegion.SrcSubresource.LayerCount = 1;
-			blitRegion.DstSubresource.AspectMask = VkImageAspectFlags.ColorBit;
-			blitRegion.DstSubresource.MipLevel = 0;
-			blitRegion.DstSubresource.BaseArrayLayer = 0;
-			blitRegion.DstSubresource.LayerCount = 1;
-			blitRegion.SrcOffsets[0] = new VkOffset3D();
-			blitRegion.SrcOffsets[1] = new VkOffset3D(desktopCompositeBufferSize.X, desktopCompositeBufferSize.Y, 1);
-			blitRegion.DstOffsets[0] = new VkOffset3D();
-			blitRegion.DstOffsets[1] = new VkOffset3D(destinationSize.X, destinationSize.Y, 1);
-
-			Span<VkFence> fencesToReset = stackalloc VkFence[1];
-			fencesToReset[0] = copyFence;
-			vkDevice.ResetFences(fencesToReset);
-			copyCommandBuffer.Reset(VkCommandBufferResetFlags.None);
-
-			var beginInfo = new VkCommandBufferBeginInfo();
-			beginInfo.Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit;
-			copyCommandBuffer.Begin(beginInfo);
-
-			Span<VkImageMemoryBarrier> imageBarriers = stackalloc VkImageMemoryBarrier[1];
-			imageBarriers[0] = holdToTransferSrc;
-			copyCommandBuffer.PipelineBarrier(VkPipelineStageFlags.TopOfPipeBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, default, default, imageBarriers);
-			imageBarriers[0] = destToTransferBarrier;
-			copyCommandBuffer.PipelineBarrier(VkPipelineStageFlags.ColorAttachmentOutputBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, default, default, imageBarriers);
-
-			Span<VkImageBlit> blitRegions = stackalloc VkImageBlit[1];
-			blitRegions[0] = blitRegion;
-			copyCommandBuffer.BlitImage(desktopCompositeBufferImage, VkImageLayout.TransferSrcOptimal, destinationImage, VkImageLayout.TransferDstOptimal, blitRegions, VkFilter.Nearest);
-
-			imageBarriers[0] = destBackBarrier;
-			copyCommandBuffer.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.ColorAttachmentOutputBit, VkDependencyFlags.None, default, default, imageBarriers);
-
-			copyCommandBuffer.End();
-
-			unsafe
-			{
-				var submitInfo = new VkSubmitInfo();
-				var bufferArray = stackalloc VkCommandBuffer[1];
-				bufferArray[0] = copyCommandBuffer.Handle;
-				submitInfo.CommandBuffers = bufferArray;
-				submitInfo.CommandBufferCount = 1;
-				Span<VkSubmitInfo> submitInfos = stackalloc VkSubmitInfo[1];
-				submitInfos[0] = submitInfo;
-				vkQueue.Submit(submitInfos, copyFence);
-			}
-			vkDevice.WaitForFences(fencesToReset, true, (nint)(-1));
-
-			desktopCompositeBufferLayout = VkImageLayout.TransferSrcOptimal;
-			return true;
-		}
-
-		private void DestroyDesktopCompositeBuffer()
-		{
-			if (vkDevice == null)
-				return;
-
-			if (desktopCompositeBufferImage.VkHandle != 0)
-			{
-				VkDeviceExtensions.DestroyImage(vkDevice, desktopCompositeBufferImage, null);
-				desktopCompositeBufferImage = new VkImage();
-			}
-
-			if (desktopCompositeBufferMemory.VkHandle != 0)
-			{
-				VkDeviceExtensions.FreeMemory(vkDevice, desktopCompositeBufferMemory, null);
-				desktopCompositeBufferMemory = new VkDeviceMemory();
-			}
-
-			hasDesktopCompositeBuffer = false;
-			desktopCompositeBufferLayout = VkImageLayout.Undefined;
-			desktopCompositeBufferSize = default;
-			desktopCompositeBufferFormat = default;
 		}
 
 		public void DestroySession()
 		{
 			ResetSessionFrameState();
+			xrViewports.Release();
 			WaitForFbControllerLoad();
 
 			if (vkDevice != null && vkDevice.Handle.VkHandle != 0)
 			{
 				vkDevice.WaitIdle();
-				DestroyDesktopCompositeBuffer();
 				//Cleanup all our Vulkan objects, if allocated
 				if (copyCommandBuffer.VkHandle != 0)
 				{
@@ -1881,8 +1242,8 @@ namespace KSA.XR
 
 		public void Quit()
 		{
+			xrViewports.Release();
 			ClearControllerModels();
-			//DestroySession();
 		}
 
         /// <summary>

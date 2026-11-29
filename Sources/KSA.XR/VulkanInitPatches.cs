@@ -53,28 +53,6 @@ namespace KSA
 			}
 		}
 
-		[HarmonyPatch(typeof(Core.Renderer))]
-		[HarmonyPatch("CreateGraphicsAndComputeQueue")]
-		internal static class VulkanRendererCreateGraphicsAndComputerQueue
-		{
-
-			static void Prefix(Core.Renderer __instance)
-			{
-				Logger.message("Renderer CreateGraphicsAndCompute...");
-			}
-
-			static void Postfix(Core.Renderer __instance)
-			{
-				//NOTE: The enigne both initialize a "Graphics" and a "GraphicsAndCompute" queue.
-				//I suppose that in most hardware, it's the same thing anyways.
-				int index = __instance.GraphicsAndCompute.Index;
-				int family = __instance.GraphicsAndCompute.Family;
-
-				var xr = ModInit.openxr;
-				xr?.SetQueue(index, family);
-			}
-		}
-
 		static class VulkanExtensionPatchHelpers
 		{
 			internal static void InjectOpenXrInstanceExtensions(HashSet<string> extensions, string source)
@@ -156,6 +134,8 @@ namespace KSA
 				vulkanBindings.instance = VulkanDeviceContext.Instance.Handle.VkHandle;
 				vulkanBindings.device = VulkanDeviceContext.Device.Handle.VkHandle;
 				vulkanBindings.physicalDevice = VulkanDeviceContext.PhysicalDevice.Handle.VkHandle;
+				// TrySubmitFrame uses Graphics. Bind OpenXR and its copy pool to
+				// that same queue so the eye blits follow the render submission.
 				vulkanBindings.queueFamilyIndex = (uint)VulkanDeviceContext.Graphics.Family;
 				vulkanBindings.queueIndex = (uint)VulkanDeviceContext.Graphics.Index;
 

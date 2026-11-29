@@ -129,6 +129,9 @@ namespace KSA.XR
 					ImGui.Text($"OpenXR Runtime {xr.RuntimeName}");
 					ImGui.Text($"OpenXR System {xr.SystemName}");
 					ImGui.Text($"System's viewconfig type {xr.ViewConfigurationType}");
+#if DEBUG
+					ImGui.Checkbox("Render eye viewports only (diagnostic)", ref xr.RenderEyeViewportsOnly);
+#endif
 
 					if (!XrSessionStarted)
 					{
@@ -136,14 +139,14 @@ namespace KSA.XR
 						if (ImGui.Button("Reset Scale"))
 							renderBufferResoltuionScale = 1;
 
-						float scaledEyeBufferSizeW = (xr.EyeViewConfigurations[0].recommendedImageRectWidth * renderBufferResoltuionScale);
-						float scaledEyebufferSizeH = xr.EyeViewConfigurations[0].recommendedImageRectHeight * renderBufferResoltuionScale;
-
-						//32 bit per pixel, 2 buffer per swapchain, 3 image depth per swachain;
-						ulong sizeEstimation = (ulong)3 * 2 * 8 * (ulong)scaledEyeBufferSizeW * (ulong)scaledEyebufferSizeH;
-
-						ImGui.Text($"Would allocate {(uint)scaledEyeBufferSizeW}x{(uint)scaledEyebufferSizeH} pixels per eye.");
-						ImGui.Text($"Estimated Swapchain memory impact {sizeEstimation / 1024 / 1024}MB");
+						for (int eye = 0; eye < xr.EyeViewConfigurations.Length; ++eye)
+						{
+							var config = xr.EyeViewConfigurations[eye];
+							uint width = (uint)(config.recommendedImageRectWidth * renderBufferResoltuionScale);
+							uint height = (uint)(config.recommendedImageRectHeight * renderBufferResoltuionScale);
+							ImGui.Text($"{(OpenXR.EyeIndex)eye} eye resolution: {width}x{height}");
+						}
+						ImGui.Text($"Secondary camera slots available: {ViewportRegistry.AvailableSecondaryCount} (XR uses 2)");
 
 						if (ImGui.Button("Start XrSession"))
 							XrSessionStarted = xr.CreateSesionAndAllocateSwapchains(renderBufferResoltuionScale);
@@ -155,8 +158,6 @@ namespace KSA.XR
 						{
 							xr.DestroySession();
 							XrSessionStarted = false;
-							Program.MainViewport.BaseCamera.UpdateProjection();
-							XrViewports.Instance.ResetStateToNormal();
 						}
 
 						var yellowColor = new float4();
@@ -169,6 +170,8 @@ namespace KSA.XR
 						for (int i = 0; i < 2; ++i)
 						{
 							var pose = xr.MostRecentEyeViewPoses[i];
+							if (xr.GetEyeViewport(i) is { } viewport)
+								ImGui.Text($"{(OpenXR.EyeIndex)i} viewport: slot {viewport.ShaderSlot}, {viewport.Size.X}x{viewport.Size.Y}");
 							ImGui.Text($"{(OpenXR.EyeIndex)i} eye view pose in LOCAL space:");
 							ImGui.Text($"Pos{pose.position.ToString("f5")}");
 							ImGui.Text($"Rot{pose.orientation.ToString("f5")}");
@@ -182,10 +185,6 @@ namespace KSA.XR
 							ImGui.Text($"Rot{pose.orientation.ToString("f5")}");
 						}
 
-						var eye = XrViewports.Instance.CurrentXREye;
-						var state = XrViewports.Instance.CurrentRenderState;
-
-						ImGui.Text($"State {state} eye {eye}");
 						ImGui.Checkbox("Force runtime FoV using cropped eye images", ref DisableSymetricFOV);
 					}
 				}
