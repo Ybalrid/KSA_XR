@@ -34,12 +34,13 @@ namespace KSA.XR
 		private ControllerModelBackend controllerModelBackend;
 		private bool supportsFbRenderModels;
 		private int controllerModelsDirty = 1;
-		internal IEnumerable<TrackedControllerModel> ControllerModels => controllerModelBackend switch
+		private IEnumerable<TrackedControllerModel> RuntimeControllerModels => controllerModelBackend switch
 		{
 			ControllerModelBackend.Ext => controllerModels.Values,
 			ControllerModelBackend.Fb => fbControllerModels.OfType<FbControllerModel>(),
 			_ => Enumerable.Empty<TrackedControllerModel>()
 		};
+		internal IEnumerable<TrackedControllerModel> ControllerModels => RuntimeControllerModels.Concat(fallbackControllerModels.OfType<TrackedControllerModel>());
 		internal XrControllerScene ControllerScene => controllerScene;
 		internal bool CanRenderControllers => hasSessionBegan && currentSessionState == XrSessionState.XR_SESSION_STATE_FOCUSED;
 
@@ -61,7 +62,7 @@ namespace KSA.XR
 
 		private void CacheControllerAsset(string cacheId, byte[] bytes, string[] nodeNames)
 		{
-			// Both extensions promise a GLB, including its header and declared length.
+			// All controller sources use GLBs, including their header and declared length.
 			if (bytes.Length < 12 || BinaryPrimitives.ReadUInt32LittleEndian(bytes) != 0x46546C67 ||
 				BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)) != 2 ||
 				BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(8)) != bytes.Length)
@@ -112,7 +113,11 @@ namespace KSA.XR
 			}
 			// After the normal game submission, before either eye records its scene.
 			// Worker completions and GPU uploads are published on this thread only.
-			controllerScene.Prepare(this);
+			controllerScene.Prepare(this, RuntimeControllerModels);
+			// Prefer a runtime model only after it can actually be drawn. This also
+			// covers absent hands, pending downloads and assets the importer rejects.
+			UpdateFallbackControllerModels();
+			controllerScene.Prepare(this, fallbackControllerModels.OfType<TrackedControllerModel>());
 		}
 
 		internal void WaitForControllerUploads() => vkDevice?.WaitIdle();
@@ -121,6 +126,7 @@ namespace KSA.XR
 		{
 			ClearFbControllerModels(); // Drain native loads before xrDestroySession.
 			ClearExtControllerModels();
+			Array.Clear(fallbackControllerModels);
 			controllerScene.Clear();
 			RequestControllerModelRefresh();
 		}

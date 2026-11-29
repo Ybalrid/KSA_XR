@@ -26,6 +26,7 @@ The current proof of concept renders one desktop frame and two XR eye frames by 
 - `Sources/KSA.XR/OpenXR.cs`: OpenXR instance/session lifecycle, runtime events, view location, eye swapchains, Vulkan copy resources, XR frame submission, and desktop composite cache.
 - `Sources/KSA.XR/SessionLifecycle.cs`: main-thread READY/STOPPING handshake, stereo-frame reset on pause/resume, and session state exposed to the debug UI.
 - `Sources/KSA.XR/ControllerModels.cs`: shared controller scene state and RAM asset caching. `ExtControllerModels.cs` and `FbControllerModels.cs` contain the native backend operations as partials of `OpenXR`.
+- `Sources/KSA.XR/FallbackControllerModels.cs`: per-hand generic controller fallback, using embedded GLBs from `Assets/GenericXRMotionController` and the existing grip poses.
 - `Sources/KSA.XR/XrControllerScene.cs`: common controller mesh/material import and scene submission; `ControllerTextures.cs` handles embedded Basis/KTX2 textures alongside the game's PNG/JPEG loader.
 - `Sources/KSA.XR/ControllerSkinning.cs`: imports rigid skin parts into joint bind space for the existing static mesh renderer. Joint node associations are retained for later animation.
 - `Sources/KSA.XR/XrViewports.cs`: the render-state machine, camera/projection patches, fullscreen-composite suppression, ImGui suppression, and desktop presentation replay.
@@ -49,6 +50,7 @@ The current proof of concept renders one desktop frame and two XR eye frames by 
   ```
 
 - A build may require network access for NuGet restore. Do not report code as compile-verified if restore or the build did not complete.
+- If the game or Visual Studio debugger locks build outputs, tell the user to close it and wait for the lock to be released. Do not work around this by redirecting the build to another output folder or terminating their processes.
 - `make_mod_junction.bat` creates an elevated junction from the game's `Content\KSA_XR` folder to `bin\x64\Debug\net10.0-windows`. It removes any existing path at that exact destination, so do not run it casually or non-interactively without the user's request.
 - The `Debug through StarMap` launch profile starts `StarMap.exe`. Full verification requires the game, an active OpenXR runtime, and usually a headset; a successful compile is not a rendering test.
 
@@ -150,6 +152,15 @@ Prefer the `XR_EXT_render_model` / `XR_EXT_interaction_render_model` pair. Enabl
 EXT models retain their own model spaces and animated node states. FB controller models use the existing left/right grip action spaces and render in their default pose. Enumerate FB paths before querying properties; only returned controller paths are eligible. Poll properties once per second while focused and refresh on interaction-profile events, since FB has no model-change event.
 
 Only FB GLB byte loading runs on a worker. Publish results, change scene instances, and upload GPU assets on the game thread at the existing pre-eye update point. Recheck model identity before publishing; drain native loads before ending/destroying their session. Basis textures must be transcoded before constructing BRUTAL's managed KTX texture wrapper. The controller import scope owns and destroys those decoded KTX textures.
+
+Generic controller GLBs and their MIT notice are embedded in the mod DLL; the notice is also copied to build/publish output. Read the resources lazily into the common RAM cache under `fallback:generic:left/right`, then use the same glTF scene importer and mesh submission as runtime models. Do not register them through the game's part system or depend on the working directory to locate geometry.
+
+- Keep native backend selection separate from fallback selection. Even with no model extensions, synchronized active grip actions can drive the generic models.
+- Decide independently for each hand, after attempting native GPU uploads. A tracked, associated runtime model with an imported scene asset takes priority. Missing associations, pending/unavailable assets, failed imports, or missing model tracking can use the fallback only while that hand's grip is fully tracked. Do not draw both for the same hand.
+- Use the authored real-world scale, grip-centered origin and complete node hierarchy. Keep movable component nodes in their neutral transforms; no extra axis rotation, profile mapping, button actions or animation is needed.
+- The supplied generic left GLB reflects four mesh nodes via negative scales, while its thumbstick has a positive world determinant. Installed static PBR/prepass pipelines use fixed back-face culling. For hierarchies containing local reflections, import both index windings and select per primitive using its final mesh/joint transform determinant. Keep vertex positions, normals, UVs and node transforms intact; unregister both buckets on cleanup. Do not apply one blanket winding flip to the whole left controller.
+- Hide fallback poses on focus/tracking loss and preserve their records and GPU assets over session pauses. Explicit teardown clears scene registrations/records; managed GLB bytes remain cached for restart.
+- Verify both supplied embedded GLBs through the actual RAM importer, including lazy buffers, textures and node transforms. Test no-extension runtimes, per-hand native priority, delayed/failed native imports, tracking loss and session pause/resume. Compilation and CPU/mock checks still require in-headset alignment and visibility checks.
 
 ### Investigating controller asset transforms
 

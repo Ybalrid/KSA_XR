@@ -72,6 +72,14 @@
 	<ItemGroup>
 		<None Include="mod.toml" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 	</ItemGroup>
+
+	<ItemGroup>
+		<!-- Load through the controller RAM cache without depending on loose asset paths. -->
+		<EmbeddedResource Include="Assets\GenericXRMotionController\*.glb;Assets\GenericXRMotionController\LICENSE.md"
+			LogicalName="KSA.XR.Assets.GenericXRMotionController.%(Filename)%(Extension)" />
+		<None Update="Assets\GenericXRMotionController\LICENSE.md"
+			CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+	</ItemGroup>
 </Project>
 
 

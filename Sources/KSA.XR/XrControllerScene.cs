@@ -12,14 +12,16 @@ namespace KSA.XR
 {
 	internal sealed class XrControllerScene
 	{
-		private sealed record Primitive(GlobalMeshBucketHandle Bucket, int Material, int JointNode);
+		private sealed record Primitive(GlobalMeshBucketHandle Bucket, GlobalMeshBucketHandle? MirroredBucket, int Material, int JointNode);
 		private sealed record Asset(Gltf Gltf, int[] AnimatedNodeIndices, Dictionary<(int Mesh, int? Skin), Primitive[]> Meshes);
 		internal sealed record NodePose(float4x4[] World, bool[] Visible);
 		private readonly Dictionary<string, Asset> assets = new();
 		private readonly HashSet<string> failedAssets = new();
 		private SuperMeshRenderSystem? renderer;
 
-		internal void Prepare(OpenXR xr)
+		internal bool IsAssetLoaded(string cacheId) => assets.ContainsKey(cacheId);
+
+		internal void Prepare(OpenXR xr, IEnumerable<OpenXR.TrackedControllerModel> models)
 		{
 			var current = Program.Instance?.SuperMeshRenderSystem;
 			if (current == null) return;
@@ -32,7 +34,7 @@ namespace KSA.XR
 				renderer = current;
 			}
 			bool waited = false;
-			foreach (var model in xr.ControllerModels)
+			foreach (var model in models)
 			{
 				if (!model.AssetReady || model.Hands == OpenXR.ControllerHands.None || assets.ContainsKey(model.CacheId) || failedAssets.Contains(model.CacheId))
 					continue;
@@ -58,6 +60,10 @@ namespace KSA.XR
 			using var images = new ControllerTextures(loader);
 			var gltf = loader.GltfJson;
 			int[] animatedNodes = MapAnimatedNodes(gltf, animatedNames);
+			// The generic left controller mirrors some components with negative scales.
+			// KSA uses fixed back-face culling. Keep both windings when the hierarchy
+			// can reflect geometry, including when runtime node poses replace its TRS.
+			bool mayMirror = gltf.Nodes.Any(node => node.Matrix.GetDeterminant() * node.Scale.X * node.Scale.Y * node.Scale.Z < 0);
 			string prefix = $"KSA_XR/controllers/{cacheId}";
 			var textures = new GpuTextureAssetRef[gltf.Textures?.Length ?? 0];
 			for (int i = 0; i < textures.Length; ++i)
@@ -124,7 +130,18 @@ namespace KSA.XR
 								var mesh = system.MeshIndirectSystem.GetOrLoad(name);
 								var bucket = system.PassBucketSystem.RegisterMesh(mesh, passes);
 								registered.Add(bucket);
-								primitives.Add(new Primitive(bucket, materials[material].Handle, part.JointNode));
+								GlobalMeshBucketHandle? mirroredBucket = null;
+								if (mayMirror)
+								{
+									ReverseTriangleWinding(part.Mesh);
+									var mirroredName = new Core.AssetName($"{name}/mirrored");
+									if (!system.MeshIndirectSystem.IsLoaded(mirroredName) && !system.MeshIndirectSystem.AddMesh(mirroredName, part.Mesh))
+										throw new InvalidOperationException($"Could not upload {mirroredName}.");
+									var mirrored = system.PassBucketSystem.RegisterMesh(system.MeshIndirectSystem.GetOrLoad(mirroredName), passes);
+									registered.Add(mirrored);
+									mirroredBucket = mirrored;
+								}
+								primitives.Add(new Primitive(bucket, mirroredBucket, materials[material].Handle, part.JointNode));
 							}
 						}
 						finally { foreach (var part in parts) part.Dispose(); }
@@ -138,6 +155,17 @@ namespace KSA.XR
 				foreach (var bucket in registered) system.PassBucketSystem.UnregisterMesh(bucket);
 				throw;
 			}
+		}
+
+		internal static void ReverseTriangleWinding(MeshAsset mesh)
+		{
+			// All controller parts have owned, packed Int32 triangle indices. Change
+			// only their order; normals, UVs and the authored transforms stay intact.
+			var buffer = mesh.IndexBuffer ?? throw new InvalidDataException("Controller mesh has no triangle index buffer.");
+			var indices = buffer.AsSpan<int>();
+			if (indices.Length % 3 != 0) throw new InvalidDataException("Controller triangle index count is not divisible by three.");
+			for (int i = 0; i < indices.Length; i += 3)
+				(indices[i + 1], indices[i + 2]) = (indices[i + 2], indices[i + 1]);
 		}
 
 		internal static MeshAsset LoadPackedMesh(GltfLoader loader, MeshPrimitive primitive)
@@ -231,8 +259,8 @@ namespace KSA.XR
 			foreach (var model in xr.ControllerModels)
 			{
 				if (!model.Tracked || model.Hands == OpenXR.ControllerHands.None || !assets.TryGetValue(model.CacheId, out var asset)) continue;
-				// FB stays at the authored neutral pose. Keep joint transforms separate
-				// from uploaded bind-space parts so later animation can drive these nodes.
+				// FB and bundled fallbacks stay at the authored neutral pose. Keep
+				// transforms separate from uploaded parts so animation can drive them later.
 				var pose = EvaluateNodes(asset.Gltf, asset.AnimatedNodeIndices, model.NodeStates, RootTransform(rotation, model.Pose, eye));
 				for (int i = 0; i < asset.Gltf.Nodes.Length; ++i)
 				{
@@ -243,7 +271,7 @@ namespace KSA.XR
 						int transformNode = primitive.JointNode >= 0 ? primitive.JointNode : i;
 						if (!pose.Visible[transformNode]) continue;
 						var transform = pose.World[transformNode];
-						var bucket = primitive.Bucket;
+						var bucket = primitive.MirroredBucket is { } mirrored && transform.GetDeterminant() < 0 ? mirrored : primitive.Bucket;
 						var instance = new InstanceData { model = transform, data = new float4(primitive.Material, 0f, 1f, 0f) };
 						system.PassBucketSystem.DrawMeshInstanceAllPasses(in bucket, instance, view);
 					}
@@ -256,7 +284,11 @@ namespace KSA.XR
 			if (renderer != null)
 				foreach (var asset in assets.Values)
 					foreach (var mesh in asset.Meshes.Values)
-						foreach (var primitive in mesh) renderer.PassBucketSystem.UnregisterMesh(primitive.Bucket);
+						foreach (var primitive in mesh)
+						{
+							renderer.PassBucketSystem.UnregisterMesh(primitive.Bucket);
+							if (primitive.MirroredBucket is { } mirrored) renderer.PassBucketSystem.UnregisterMesh(mirrored);
+						}
 			assets.Clear();
 			failedAssets.Clear();
 		}

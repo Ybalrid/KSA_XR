@@ -27,6 +27,10 @@ enabled = true
 - Start your OpenXR runtime (SteamVR, Oculus Link, Virtual Desktop, etc..)
 - Start StarMap.exe 
 
+Controller models supplied by the OpenXR runtime take priority. For each tracked grip without a usable runtime model, the mod loads an embedded generic controller through the same controller scene importer. These models remain in their neutral pose.
+
+The generic controller assets come from [WebXR Input Profiles](https://github.com/immersive-web/webxr-input-profiles) and are distributed under their [MIT license](Assets/GenericXRMotionController/LICENSE.md). Their geometry and license are embedded in the mod DLL; a copy of the license is also included in the build output.
+
 ## Build Requirements
 - Visual Studio 2026
 - .net10

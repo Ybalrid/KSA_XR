@@ -1286,8 +1286,8 @@ namespace KSA.XR
 					if (handGripTracked[i]) handGripPose[i] = handPoseSpaceLocation.pose;
 				}
 
-				if (Features.CanLoadControllerModels)
-					UpdateControllerModels(displayTime);
+				// Grip poses can drive bundled fallbacks even without model extensions.
+				UpdateControllerModels(displayTime);
 			}
 		}
 
