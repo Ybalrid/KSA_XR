@@ -117,7 +117,7 @@ Removing a headset may legitimately cause `XR_SESSION_STATE_STOPPING`: OpenXR pe
 
 ## Camera and projection behavior
 
-- Read the anchor from `Program.MainViewport.BaseCamera`. Apply the poses to the two leased base cameras, using the same anchor rotation for both translations and for controller alignment.
+- Read the anchor from `Program.MainViewport.GetCamera()` each frame. KSA selects `MapCamera` in map mode and `BaseCamera` in the other modes. Apply the poses to the two leased base cameras, using the same anchor rotation for both translations and for controller alignment.
 - Copy the anchor's parent and follow context before applying offsets in CCE coordinates. Set each eye camera's aspect from the tangent-space frustum, set its vertical FOV, and let `Camera.OnFrame` refresh the view and culling data. KSA uploads the real framebuffer dimensions separately from the projection aspect.
 - The projection is reverse-Z and uses OpenXR signed angular FOV values: left/down are negative, right/up are positive.
 - The current implementation computes a shared symmetric FOV from both eyes in tangent space, then converts it back to signed radians. This exists because multiple KSA shaders and/or culling paths break with asymmetric frusta.

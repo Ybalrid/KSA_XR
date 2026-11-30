@@ -90,7 +90,8 @@ namespace KSA.XR
 
 		internal doubleQuat PrepareCameras(IGameViewport anchorViewport, ReadOnlySpan<XrView> views, ReadOnlySpan<XrFovf> fovs, double dt)
 		{
-			var anchor = anchorViewport.BaseCamera;
+			// KSA selects the map camera here when the desktop enters map mode.
+			var anchor = anchorViewport.GetCamera();
 			var anchorPosition = anchor.PositionCce;
 			var anchorRotation = anchor.LocalRotation;
 

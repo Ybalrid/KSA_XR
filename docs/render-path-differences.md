@@ -31,7 +31,9 @@ The headset goes blank in vehicle build mode. With `Program.EditorFlag` set, `Pr
 
 ## Map mode
 
-The headset stays on the flight camera when the desktop switches to the map. `GameViewport.GetCamera()` selects `MapCamera` in `CameraMode.Map` and `BaseCamera` in the other modes. `XrViewports.PrepareCameras` always anchors the eyes to the desktop `BaseCamera`. The flight viewport loop still runs in map mode. Following the desktop camera switch requires taking the pose and follow context from the active camera and applying the tracked eye transforms and XR projection. KSA's `SetCameraMode` also switches controllers and can clear held vehicle input. [XR camera preparation](../Sources/KSA.XR/XrViewports.cs#L91)
+The original stereo path anchored the headset to `BaseCamera` even when the desktop entered map mode. `XrViewports.PrepareCameras` now uses `GameViewport.GetCamera()` on the main viewport each frame. It selects `MapCamera` in `CameraMode.Map` and `BaseCamera` in the other modes. The flight viewport loop draws both eyes using their tracked transforms and XR projections around the active anchor. KSA's `SetCameraMode` also switches controllers and can clear held vehicle input, so the anchor is selected through the getter. [XR camera preparation](../Sources/KSA.XR/XrViewports.cs#L91)
+
+The headless probe verified both eye poses and the controller anchor rotation on entry to map mode and return to orbit mode. Headset verification is pending.
 
 ## Color submitted to OpenXR
 
