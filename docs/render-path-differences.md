@@ -4,26 +4,51 @@ This comparison is based on the installed `KSA.dll` and shaders from KSA **2026.
 
 ## Flight passes
 
-| Feature | Desktop main view | XR secondary views |
-| --- | --- | --- |
-| Vessels, terrain, sky, atmosphere, and clouds | Drawn by the flight renderer. | Drawn by `RenderViewport`. Cloud history is tracked per viewport. |
-| Engine flame and heat shimmer | Drawn by `VolumetricExhaustRenderer.Render` at `RenderGame` IL offset `0B4E`. | The exhaust draw is absent. |
-| Lingering plume trails and explosion volumes | Drawn through the volumetric trail raymarcher. | The trail branches in `CloudRenderer` require `ViewportResources.IsMain`. The regular cloud draw still runs. |
-| Particle geometry | The main path calls `ParticleSystem.WriteCommandsColorOpaque` and `WriteCommandsColorTranslucent`. | These particle draws are absent. |
-| Ocean | `OceanRenderer.Render` and `RenderUnderwater` draw water and underwater effects. | Both draws are absent. The missing surface was observed in the headset. |
-| Lighting and bloom | The main path uses clustered lighting and runs ambient occlusion, cascaded shadows, screen-space cloud shadows, and scene-wide bloom when enabled. | The secondary preset uses forward lighting. Both paths call `SunbloomRenderer.Render`. |
+Both paths draw planetary terrain and ground clutter, vessels, the star field, atmosphere, regular clouds, and sun bloom. Orbit lines, the map grid, the radiation belt overlay, and the composited `GizmoPass` also have secondary paths. Clouds track history by viewport. The secondary preset uses forward lighting and leaves `UseShadows` and `UseRaytracing` clear.
+
+| Desktop pass | Estimated work to add it to XR |
+| --- | --- |
+| Ocean waves, surface and refraction, underwater composite | **High.** `OceanRenderer.Render` runs the FFT and surface draw before atmospheric blending. `RenderUnderwater` runs after scene resolve. Eye-sized scene copies, viewport-specific culling, and stable bindings are needed. The missing surface was observed in the headset. |
+| Nozzle plume and heat shimmer | **High.** `VolumetricExhaustRenderer.Render` needs camera-relative plume data, depth downscaling, transparency targets, and a correctly sized final blend. Heat refraction adds a scene copy and blur. |
+| Volumetric smoke trails and explosion volumes | **High.** `CloudRenderer` gates these on `ViewportResources.IsMain`. `VolumetricTrailRenderer.RenderWithUpscaling` also limits the renderer to one draw per resource frame, after preparation in `PrepareAndRenderShadowCascades`. Stereo needs view-specific raymarching and history in addition to shared emitter data. |
+| Opaque and translucent particles | **Moderate.** Both `ParticleSystem.WriteCommandsColor*` methods take a viewport. The single GPU update currently runs after the eye draws and includes screen-space collision against scene depth. Drawing the same particle state in all three views requires settling that ordering and its depth input. |
+| Planetary rings | **Moderate to high.** The secondary atmosphere branch disables both far-side and near-side ring draws, including the volumetric near side. The main path separately builds and draws nearby ring meshes and impostors. The ring renderer uses shader slots and also holds main scene and transparency targets. |
+| Dedicated close-up Sun mesh | **Small to moderate.** The native draw accepts a mesh view. It takes its distance check from `MainViewport`, and the transform is populated only for that viewport. The near Sun mesh needs a transform in each eye's camera-relative coordinates. |
+| Rasterized part and canopy glass | **Small.** `PartModelGlass.Shared.WriteCommandsColor` already reads the supplied viewport's targets and instance data. KSA prepares glass instances for visible views. It needs a draw at the matching point in the secondary translucency sequence. |
+| Full scene prepass and ambient occlusion | **High.** The eyes have a clutter depth prepass. Desktop AO uses the full prepass's depth and normal textures and one static set of working images. `AmbientOcclusionRenderer.GetDescriptorSet(viewport)` returns the dummy set for secondary views. |
+| Terrain Sun shadows, cascaded terrain and vessel shadows, and volumetric trail shadows | **High.** The main path prepares and draws these after the eye viewports. Reusing shared world-space maps would require valid coverage and camera transforms for both eyes, plus preparation before the eye draws. |
+| Screen-space cloud shadows and clustered local lights | **High.** Screen-space cloud shadows use the main prepass depth. Local light shadow rendering and the cluster compute pass use main-view resources. Per-eye depth, light data, and sampling bindings would be needed for desktop parity. |
+| Ray-traced IVA passes | **Very high.** The main branch runs the ray trace, opaque raster integration, and ray-traced glass when ray tracing is available and the main view is in IVA. It uses prepass and view-specific lighting resources. |
+| Planet transparency MSAA resolve | **Moderate to high.** The main path uses dedicated color and transmittance targets across atmospheric transparency and exhaust and resolves them before glass. The secondary atmospheric path uses its own scene target. These bindings and resolves matter when reproducing the main pass sequence with MSAA. |
+| Scene-wide bloom | **Moderate.** `OverallBloomRenderer` and its blur renderers rebuild against a specific target. Each eye needs compatible blur images and bindings. The separately implemented Sun bloom is already available in both views. |
+| Selected-part highlight | **Moderate.** `PartSelectedRenderer` uses a shared mask, main-target descriptors, and a dispatch extent taken from the window. A stereo highlight needs one mask rendered from each eye. |
+| Optional scene debug geometry | **Small to moderate.** The desktop draws the separate debug spheres and lines through `GizmosRenderer.Render` and the exhaust wireframe through `RenderDebugWireFrame`. The former takes a viewport and needs compatible draw data and a place in the opaque pass. The latter also depends on the plume camera data. |
+
+The desktop HDR scene composite and `HdrPresentPass` target the window's display color space. UI coverage mask generation and the prepass depth stamp let KSA avoid shading pixels hidden by the desktop UI. `RenderGame` also records gauge canvases, terrain export, ground-track maps, and capture work for their own outputs. An XR instrument or ground-track display could reuse those textures as inputs.
 
 ## Engine exhaust
 
 Shock cells and Mach diamonds belong to the nozzle plume. The volumetric trail lingers behind the moving vehicle. [KSA's plume rendering notes](https://ahwoo.com/news/3677275/kitten-space-agency/one-year-of-kitten-space-agency)
 
-`Program.OnPreRender` builds nozzle plume instances using `Program.GetCamera()`. The plume renderer downsamples scene depth, draws and upsamples the exhaust, and runs a screen-copy and blur pass when heat refraction is active. Its scratch sizes derive from `Core.Renderer.Extent`, and its descriptors bind main-view depth, color, and transparency targets. Adding the draw for each eye requires that eye's camera-relative plume data, scene depth, and correctly sized intermediate and composite targets.
+`Program.OnPreRender` builds nozzle plume instances using `Program.GetCamera()`. The plume draw follows atmospheric and trail processing at `RenderGame` IL offset `0B4E`. Its scratch sizes derive from `Core.Renderer.Extent`, and its descriptors bind main-view depth, color, and transparency targets. A port can reuse the gameplay nozzle state. The rendering inputs derived from the camera need to be prepared for each eye.
 
 Exhaust light is submitted separately by `Vehicle.UpdateExhaustLights`. `Program.UpdateRenderingResources` writes forward lights for each visible viewport, so nearby surfaces can still pick up exhaust or explosion light in XR.
 
 ## Ocean
 
-The surface and underwater calls are in the main-view section of `RenderGame` at IL offsets `09CA` and `0C68`. `OceanRenderer.Render` takes a viewport and uses its camera for terrain LOD and culling. The draw binds the main view's offscreen target, and wave generation runs inside the surface pass. Refraction samples scene color and depth copies. `Program.RebuildRenderer` supplies the same refraction color copy target to the ocean and exhaust renderers. A stereo draw needs eye-specific culling, target bindings, and refraction inputs at the correct extent.
+The surface and underwater calls are in the main-view section of `RenderGame` at IL offsets `09CA` and `0C68`. `OceanRenderer.Render` takes a viewport and uses its camera for terrain LOD, culling, wind sampling, and ocean tangent-frame data. It writes camera-dependent data and LOD bindings to `OceanRenderData` using the in-flight frame index. Both eyes and the desktop record with the same frame index, so their bindings and buffer contents need independent storage or regions. Check which wave calculation inputs can be shared across the stereo pair. `Program.RebuildRenderer` supplies the same main-view refraction color copy target to both the ocean and exhaust renderers.
+
+## Resource lifetime
+
+Keep the game update and shared simulation inputs once per frame. Add view-dependent work in the secondary viewport at the corresponding depth, opaque, transparency, or post-processing stage. When recording several views into one command buffer, descriptors for each recorded draw must stay valid and GPU work must see the camera data intended for that draw. GPU-only scratch can potentially be shared in sequence if its extent covers each view and barriers separate its uses. [Vulkan descriptor update rules](https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html)
+
+## Maintenance across KSA updates
+
+A Harmony hook can still match after KSA changes a pass's inputs or its place in the frame. The gizmo startup fault came from an existing draw using window-sized attachments at eye resolution. Method signatures alone would miss that change in assumptions. [Gizmo investigation](offscreen-stereo.md#verification)
+
+Taking the secondary composite image depends on KSA's viewport output contract. Adding ordinary glass also depends on where the draw is inserted, with KSA already preparing the per-view instances. Ocean, exhaust, trails, and lighting depend on more private state, including descriptor bindings, scratch allocation, and frame order. Each of those dependencies adds work when the renderer changes.
+
+The native secondary path provides a usable baseline. Adding effects independently would let the mod retain that baseline if a compatibility check fails before an optional pass records Vulkan commands. A KSA-owned full-quality offscreen viewport would let the game manage those pass dependencies directly.
 
 ## Vehicle editor
 
@@ -33,8 +58,10 @@ The headset goes blank in vehicle build mode. With `Program.EditorFlag` set, `Pr
 
 The original stereo path anchored the headset to `BaseCamera` even when the desktop entered map mode. `XrViewports.PrepareCameras` now uses `GameViewport.GetCamera()` on the main viewport each frame. It selects `MapCamera` in `CameraMode.Map` and `BaseCamera` in the other modes. The flight viewport loop draws both eyes using their tracked transforms and XR projections around the active anchor. KSA's `SetCameraMode` also switches controllers and can clear held vehicle input, so the anchor is selected through the getter. [XR camera preparation](../Sources/KSA.XR/XrViewports.cs#L91)
 
-The headless probe verified both eye poses and the controller anchor rotation on entry to map mode and return to orbit mode. Headset verification is pending.
+The headless probe verified both eye poses and the controller anchor rotation on entry to map mode and return to orbit mode. The map switch also worked in the headset.
 
 ## Color submitted to OpenXR
 
-`RenderViewport` resolves scene color into `OffscreenTarget.ColorImage`, then runs the viewport's final composite into `MainTarget`. XR copies the resolved scene color. The final tone-map or CMAA2 output, depending on settings, is written to the later target. The desktop records ocean, exhaust, and particle draws before its final composite. [Eye image selection](../Sources/KSA.XR/XrViewports.cs#L73)
+`RenderViewport` resolves scene color into `OffscreenTarget.ColorImage`, then runs the viewport's final composite into `MainTarget`. XR copies the resolved scene color. Taking `MainTarget.ColorImage` would recover the secondary view's native tone-map and optional CMAA2 output. The two targets have the same extent and color format in this build. This is a smaller change at the copy boundary, with layout, image generation, and color-space checks still needed. The desktop records ocean, exhaust, and particle draws before its final composite. [Eye image selection](../Sources/KSA.XR/XrViewports.cs#L73)
+
+In the headset test, the current XR output matched the desktop monitor's color by eye. Missing scene effects are the priority for improving fidelity.
