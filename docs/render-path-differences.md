@@ -9,7 +9,7 @@ Both paths draw planetary terrain and ground clutter, vessels, the star field, a
 | Desktop pass | Estimated work to add it to XR |
 | --- | --- |
 | Ocean waves, surface and refraction, underwater composite | **High.** `OceanRenderer.Render` runs the FFT and surface draw before atmospheric blending. `RenderUnderwater` runs after scene resolve. Eye-sized scene copies, viewport-specific culling, and stable bindings are needed. The missing surface was observed in the headset. |
-| Nozzle plume and heat shimmer | **High.** `VolumetricExhaustRenderer.Render` needs camera-relative plume data, depth downscaling, transparency targets, and a correctly sized final blend. Heat refraction adds a scene copy and blur. |
+| Nozzle plume and heat shimmer | **XR integration added.** Each eye uses a native exhaust renderer with its own buffers and attachments. Headset and Vulkan validation checks are pending. [Engine exhaust](#engine-exhaust) |
 | Volumetric smoke trails and explosion volumes | **High.** `CloudRenderer` gates these on `ViewportResources.IsMain`. `VolumetricTrailRenderer.RenderWithUpscaling` also limits the renderer to one draw per resource frame, after preparation in `PrepareAndRenderShadowCascades`. Stereo needs view-specific raymarching and history in addition to shared emitter data. |
 | Opaque and translucent particles | **Moderate.** Both `ParticleSystem.WriteCommandsColor*` methods take a viewport. The single GPU update currently runs after the eye draws and includes screen-space collision against scene depth. Drawing the same particle state in all three views requires settling that ordering and its depth input. |
 | Planetary rings | **Moderate to high.** The secondary atmosphere branch disables both far-side and near-side ring draws, including the volumetric near side. The main path separately builds and draws nearby ring meshes and impostors. The ring renderer uses shader slots and also holds main scene and transparency targets. |
@@ -31,6 +31,14 @@ The desktop HDR scene composite and `HdrPresentPass` target the window's display
 Shock cells and Mach diamonds belong to the nozzle plume. The volumetric trail lingers behind the moving vehicle. [KSA's plume rendering notes](https://ahwoo.com/news/3677275/kitten-space-agency/one-year-of-kitten-space-agency)
 
 `Program.OnPreRender` builds nozzle plume instances using `Program.GetCamera()`. The plume draw follows atmospheric and trail processing at `RenderGame` IL offset `0B4E`. Its scratch sizes derive from `Core.Renderer.Extent`, and its descriptors bind main-view depth, color, and transparency targets. A port can reuse the gameplay nozzle state. The rendering inputs derived from the camera need to be prepared for each eye.
+
+The XR integration copies the prepared plume instances, merged templates, shape and transient LUT inputs, and animation time after the native pre-render step. Each eye rebases the emitter positions by the difference between the desktop and eye origins in CCE. KSA advances each nozzle and groups plumes once. Both eyes see the same plume shape and noise seed.
+
+The pass allocates a native exhaust renderer for each eye on the first frame with active plumes. The renderers bind the leased viewport's resolved color and depth. Each owns its scratch GPU images, instance uploads, and mipmapped refraction copy. The scene uses KSA's packed HDR format. The refraction shaders use RGBA16F and the copy starts in the native general layout before dispatch. The eye pass composites into resolved color with valid placeholder bindings for the desktop MSAA transparency inputs.
+
+The draw runs in `RenderViewport` after the opaque rendering scope and atmosphere, before sun bloom and the copy back into multisample attachments. It uses KSA's unshadowed cascade bindings for secondary views and the exhaust shader's no-cloud blending path. This gives the nozzle plume depth occlusion and heat refraction against the rendered eye scene. [Exhaust pass and hooks](../Sources/KSA.XR/ExhaustPass.cs) · [Vulkan compute dispatch scope](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatch.html)
+
+The effect keeps resources across headset pauses. It replaces stale bindings when KSA changes an eye image generation and releases GPU resources after an idle wait on a native renderer rebuild, system swap, or XR teardown. The Harmony patches install as an optional group with expected call counts and an insertion-point check.
 
 Exhaust light is submitted separately by `Vehicle.UpdateExhaustLights`. `Program.UpdateRenderingResources` writes forward lights for each visible viewport, so nearby surfaces can still pick up exhaust or explosion light in XR.
 

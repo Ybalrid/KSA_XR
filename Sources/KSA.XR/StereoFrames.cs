@@ -35,6 +35,7 @@ namespace KSA.XR
 		private static readonly HashSet<XrResult> sessionLossAllowedResults = new() { XrResult.XR_SESSION_LOSS_PENDING };
 
 		internal IGameViewport? GetEyeViewport(int eye) => xrViewports.GetViewport(eye);
+		internal ExhaustPass EngineExhaust { get; } = new();
 
 		private void ResetRenderingStateTracking()
 		{

@@ -1193,6 +1193,7 @@ namespace KSA.XR
 			if (vkDevice != null && vkDevice.Handle.VkHandle != 0)
 			{
 				vkDevice.WaitIdle();
+				EngineExhaust.Clear();
 				//Cleanup all our Vulkan objects, if allocated
 				if (copyCommandBuffer.VkHandle != 0)
 				{
@@ -1242,6 +1243,11 @@ namespace KSA.XR
 
 		public void Quit()
 		{
+			if (vkDevice != null && EngineExhaust.HasResources)
+			{
+				vkDevice.WaitIdle();
+				EngineExhaust.Clear();
+			}
 			xrViewports.Release();
 			ClearControllerModels();
 		}
