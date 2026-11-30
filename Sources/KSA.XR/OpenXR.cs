@@ -1194,6 +1194,7 @@ namespace KSA.XR
 			{
 				vkDevice.WaitIdle();
 				EngineExhaust.Clear();
+				Ocean.Clear();
 				//Cleanup all our Vulkan objects, if allocated
 				if (copyCommandBuffer.VkHandle != 0)
 				{
@@ -1243,10 +1244,11 @@ namespace KSA.XR
 
 		public void Quit()
 		{
-			if (vkDevice != null && EngineExhaust.HasResources)
+			if (vkDevice != null && (EngineExhaust.HasResources || Ocean.HasResources))
 			{
 				vkDevice.WaitIdle();
 				EngineExhaust.Clear();
+				Ocean.Clear();
 			}
 			xrViewports.Release();
 			ClearControllerModels();

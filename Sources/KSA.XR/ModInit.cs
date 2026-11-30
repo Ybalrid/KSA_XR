@@ -25,6 +25,7 @@ namespace KSA.XR
 				//It is very important to install the patches to KSA before we initialize anything else.
 				harmony.PatchAll(Assembly.GetExecutingAssembly());
 				ExhaustPassPatches.Install();
+				OceanPassPatches.Install();
 				Logger.message("Harmony patches have been installed.");
 				openxr = new OpenXR();
 				ui = new DebugUI();

@@ -33,6 +33,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
 - `Sources/KSA.XR/StereoFrames.cs`: stereo frame preparation and completion, eye output tracking, and Vulkan copies.
 - `Sources/KSA.XR/GizmoPassPatches.cs`: sizes KSA's shared gizmo color and depth attachments for every registered gizmo view.
 - `Sources/KSA.XR/ExhaustPass.cs`: reuses KSA's prepared nozzle plumes and records the native exhaust effect with per-eye resources. [Exhaust pass and resource lifetime](docs/render-path-differences.md#engine-exhaust)
+- `Sources/KSA.XR/OceanPass.cs`: records the native ocean surface with per-eye depth and refraction inputs and wave data shared between the eyes. [Ocean pass and resource lifetime](docs/render-path-differences.md#ocean)
 - [Offscreen stereo rendering](docs/offscreen-stereo.md) records the frame sequence, shared slot and GPU resource costs, and test results.
 - `Sources/KSA.XR/VulkanInitPatches.cs`: injects OpenXR-required Vulkan extensions and captures the game's Vulkan instance, physical device, logical device, graphics queue, queue family, and queue index.
 - `Sources/KSA.XR/DebugUI.cs`: starts/stops the XR session, controls render scale and symmetric FOV behavior, and displays diagnostic state.

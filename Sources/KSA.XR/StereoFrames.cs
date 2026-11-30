@@ -36,6 +36,7 @@ namespace KSA.XR
 
 		internal IGameViewport? GetEyeViewport(int eye) => xrViewports.GetViewport(eye);
 		internal ExhaustPass EngineExhaust { get; } = new();
+		internal OceanPass Ocean { get; } = new();
 
 		private void ResetRenderingStateTracking()
 		{

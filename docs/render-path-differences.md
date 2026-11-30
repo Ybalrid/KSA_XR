@@ -8,8 +8,8 @@ Both paths draw planetary terrain and ground clutter, vessels, the star field, a
 
 | Desktop pass | Estimated work to add it to XR |
 | --- | --- |
-| Ocean waves, surface and refraction, underwater composite | **High.** `OceanRenderer.Render` runs the FFT and surface draw before atmospheric blending. `RenderUnderwater` runs after scene resolve. Eye-sized scene copies, viewport-specific culling, and stable bindings are needed. The missing surface was observed in the headset. |
-| Nozzle plume and heat shimmer | **XR integration added.** Each eye uses a native exhaust renderer with its own buffers and attachments. Headset and Vulkan validation checks are pending. [Engine exhaust](#engine-exhaust) |
+| Ocean waves, surface and refraction, underwater composite | **Surface verified in the headset offshore and at the shoreline.** Each eye uses its own scene copies and culling data. Both eyes share the wave calculation. Underwater composition is a separate post-resolve pass. [Ocean](#ocean) |
+| Nozzle plume and heat shimmer | **Plume verified in the headset.** The plumes stayed aligned to the nozzles, and the burn ran without reported errors or crashes. Each eye uses a native exhaust renderer with its own buffers and attachments. [Engine exhaust](#engine-exhaust) |
 | Volumetric smoke trails and explosion volumes | **High.** `CloudRenderer` gates these on `ViewportResources.IsMain`. `VolumetricTrailRenderer.RenderWithUpscaling` also limits the renderer to one draw per resource frame, after preparation in `PrepareAndRenderShadowCascades`. Stereo needs view-specific raymarching and history in addition to shared emitter data. |
 | Opaque and translucent particles | **Moderate.** Both `ParticleSystem.WriteCommandsColor*` methods take a viewport. The single GPU update currently runs after the eye draws and includes screen-space collision against scene depth. Drawing the same particle state in all three views requires settling that ordering and its depth input. |
 | Planetary rings | **Moderate to high.** The secondary atmosphere branch disables both far-side and near-side ring draws, including the volumetric near side. The main path separately builds and draws nearby ring meshes and impostors. The ring renderer uses shader slots and also holds main scene and transparency targets. |
@@ -44,7 +44,15 @@ Exhaust light is submitted separately by `Vehicle.UpdateExhaustLights`. `Program
 
 ## Ocean
 
-The surface and underwater calls are in the main-view section of `RenderGame` at IL offsets `09CA` and `0C68`. `OceanRenderer.Render` takes a viewport and uses its camera for terrain LOD, culling, wind sampling, and ocean tangent-frame data. It writes camera-dependent data and LOD bindings to `OceanRenderData` using the in-flight frame index. Both eyes and the desktop record with the same frame index, so their bindings and buffer contents need independent storage or regions. Check which wave calculation inputs can be shared across the stereo pair. `Program.RebuildRenderer` supplies the same main-view refraction color copy target to both the ocean and exhaust renderers.
+The desktop calls `OceanRenderer.Render` before atmospheric blending in `RenderGame` at IL offset `09CA`. XR records that same surface pass after opaque terrain and before atmosphere and exhaust in `RenderViewport`. The hook makes the resolved eye color and depth readable for refraction. The native water draw loads the viewport attachments, including preserved MSAA attachments when enabled, and resolves its color and depth for the passes that follow. [Ocean pass and hooks](../Sources/KSA.XR/OceanPass.cs) · [Vulkan attachment loads and resolves](https://docs.vulkan.org/refpages/latest/refpages/source/VkRenderingAttachmentInfo.html)
+
+Each eye gets a native `OceanRenderer` with its own culling, per-body bindings, and full-size refraction copies in packed HDR color and R32F depth. Those two images cost eight bytes per eye pixel before Vulkan allocation overhead. The water renderers share one native `OceanFFT` and use the desktop camera as the tangent frame for both eyes. Each eye still uses its own camera for geometry, culling, and refraction. The desktop keeps its own wave generation and simulation readback.
+
+The eye draw uses its viewport's atmosphere bindings and KSA's clear cloud-shadow volume. The desktop generates its cloud shadow data later in the frame. The underwater composite is a separate call after scene resolve in `RenderGame` at IL offset `0C68`.
+
+Water resources are allocated when an XR frame first needs an ocean around the active camera. They survive a headset pause. On an eye target change, native renderer rebuild, body-system change, or XR teardown, the right eye releases its bindings before the left eye destroys the shared wave resources. The optional Harmony group checks its call sites against the installed assemblies.
+
+The headless probe on KSA 2026.11.25.5949 checked the ocean and exhaust hook order, unequal eye extents, and one wave update per stereo pair. The ocean surface looked correct in the headset over open water and along the shoreline. Window resizing, headset pause and resume, and Vulkan validation still need live checks for this pass.
 
 ## Resource lifetime
 
