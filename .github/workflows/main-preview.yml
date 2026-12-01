@@ -154,8 +154,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/preview
+          # Keep the ZIP itself as the release asset.
+          skip-decompress: true
 
       - name: Publish the prerelease
+        working-directory: ${{ runner.temp }}/preview
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
@@ -167,6 +171,14 @@ jobs:
           $repo = $env:GITHUB_REPOSITORY
           $tag = $env:RELEASE_TAG
           $archive = $env:ARCHIVE
+          $downloaded = @(Get-ChildItem -File)
+          if ($downloaded.Count -ne 1) {
+            throw "Expected one preview ZIP in the download directory, found $($downloaded.Count) files."
+          }
+          if ($downloaded[0].Name -cne $archive) {
+            Rename-Item -LiteralPath $downloaded[0].FullName -NewName $archive
+          }
+
           $result = gh release view $tag --repo $repo --json isDraft,isPrerelease,targetCommitish,assets 2>&1
           if ($LASTEXITCODE -eq 0) {
             $release = ($result -join "`n") | ConvertFrom-Json
