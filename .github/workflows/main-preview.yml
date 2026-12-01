@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+env:
+  PREVIEW_TAG: main-preview
+  PREVIEW_ASSET_PATTERN: '^KSA_XR-ksa-[0-9]+-[0-9a-f]{12}-[0-9a-f]{12}\.zip$'
+
 concurrency:
   group: main-preview
   cancel-in-progress: false
@@ -26,7 +30,6 @@ jobs:
       ksa_build: ${{ steps.version.outputs.ksa_build }}
       ksa_version: ${{ steps.version.outputs.ksa_version }}
       assemblies_commit: ${{ steps.version.outputs.assemblies_commit }}
-      release_tag: ${{ steps.version.outputs.release_tag }}
       archive: ${{ steps.version.outputs.archive }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -76,12 +79,40 @@ jobs:
             "ksa_build=$build"
             "ksa_version=$version"
             "assemblies_commit=$commit"
-            "release_tag=preview-ksa-$suffix"
             "archive=KSA_XR-ksa-$suffix.zip"
           ) >> $env:GITHUB_OUTPUT
-          Write-Host "Building against KSA $version from $commit."
+          Write-Host "Verified KSA $version from $commit."
+
+      - name: Check whether the preview is current
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ steps.version.outputs.archive }}
+          ASSEMBLIES_COMMIT: ${{ steps.version.outputs.assemblies_commit }}
+        run: |
+          $result = gh release view $env:PREVIEW_TAG --repo $env:GITHUB_REPOSITORY --json isDraft,isPrerelease,isImmutable,body,assets 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            $release = ($result -join "`n") | ConvertFrom-Json
+            if (-not $release.isPrerelease -or $release.isImmutable) {
+              throw "The $env:PREVIEW_TAG release must be an editable prerelease."
+            }
+            $assets = @($release.assets | Where-Object { $_.name -cmatch $env:PREVIEW_ASSET_PATTERN })
+            $notes = [string]$release.body
+            if (-not $release.isDraft -and $assets.Count -eq 1 -and $assets[0].name -ceq $env:ARCHIVE -and
+                $assets[0].state -eq 'uploaded' -and $notes.Contains("- Mod commit $env:GITHUB_SHA") -and
+                $notes.Contains("- Assembly commit $env:ASSEMBLIES_COMMIT")) {
+              Write-Host 'The rolling preview is current. Skipping compilation.'
+              'current=true' >> $env:GITHUB_OUTPUT
+              return
+            }
+          } elseif (($result -join "`n").Trim() -cne 'release not found') {
+            throw "Could not check the prerelease $env:PREVIEW_TAG. $result"
+          }
+          'current=false' >> $env:GITHUB_OUTPUT
+          exit 0
 
       - name: Set up .NET
+        if: steps.preview.outputs.current == 'false'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
@@ -89,6 +120,7 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Build Release x64
+        if: steps.preview.outputs.current == 'false'
         working-directory: mod
         run: |
           $assemblies = Join-Path $env:GITHUB_WORKSPACE 'ksa-assemblies'
@@ -96,6 +128,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package the mod
+        if: steps.preview.outputs.current == 'false'
         working-directory: mod
         env:
           ARCHIVE: ${{ steps.version.outputs.archive }}
@@ -111,7 +144,6 @@ jobs:
               'KSA_XR.dll'
               'KSA_XR.deps.json'
               'mod.toml'
-              '0Harmony.dll'
               'Evergine.Bindings.OpenXR.dll'
               'StarMap.API.dll'
               'openxr_loader.dll'
@@ -137,15 +169,18 @@ jobs:
 
       - name: Upload the preview ZIP
         id: upload
+        if: steps.preview.outputs.current == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ runner.temp }}/${{ steps.version.outputs.archive }}
           archive: false
           overwrite: true
           if-no-files-found: error
+          retention-days: 3
 
   publish:
     needs: build
+    if: needs.build.outputs.artifact_id != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -162,15 +197,21 @@ jobs:
         working-directory: ${{ runner.temp }}/preview
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
           ARCHIVE: ${{ needs.build.outputs.archive }}
           KSA_BUILD: ${{ needs.build.outputs.ksa_build }}
           KSA_VERSION: ${{ needs.build.outputs.ksa_version }}
           ASSEMBLIES_COMMIT: ${{ needs.build.outputs.assemblies_commit }}
         run: |
           $repo = $env:GITHUB_REPOSITORY
-          $tag = $env:RELEASE_TAG
+          $tag = $env:PREVIEW_TAG
           $archive = $env:ARCHIVE
+          $main = gh api "repos/$repo/git/ref/heads/main" --jq .object.sha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($main -cne $env:GITHUB_SHA) {
+            Write-Host 'Main has advanced. The newer run will update the preview.'
+            return
+          }
+
           $downloaded = @(Get-ChildItem -File)
           if ($downloaded.Count -ne 1) {
             throw "Expected one preview ZIP in the download directory, found $($downloaded.Count) files."
@@ -179,40 +220,53 @@ jobs:
             Rename-Item -LiteralPath $downloaded[0].FullName -NewName $archive
           }
 
-          $result = gh release view $tag --repo $repo --json isDraft,isPrerelease,targetCommitish,assets 2>&1
+          $release = $null
+          $result = gh release view $tag --repo $repo --json isDraft,isPrerelease,isImmutable,assets 2>&1
           if ($LASTEXITCODE -eq 0) {
             $release = ($result -join "`n") | ConvertFrom-Json
-            if (-not $release.isDraft) {
-              $asset = $release.assets | Where-Object { $_.name -ceq $archive -and $_.state -eq 'uploaded' }
-              if (-not $release.isPrerelease -or -not $asset) {
-                throw "Release $tag already exists without the expected preview asset."
-              }
-              Write-Host "Preview $tag is already published."
-              return
+            if (-not $release.isPrerelease -or $release.isImmutable) {
+              throw "The $tag release must be an editable prerelease."
             }
-            if ($release.targetCommitish -cne $env:GITHUB_SHA) {
-              throw "Draft $tag has an unexpected target commit."
+            $asset = $release.assets | Where-Object { $_.name -ceq $archive -and $_.state -eq 'uploaded' }
+            if (-not $asset) {
+              # Keep the previous ZIP available until the replacement has uploaded.
+              gh release upload $tag $archive --repo $repo --clobber
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-            gh release upload $tag $archive --repo $repo --clobber
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            gh release edit $tag --repo $repo --draft=false --prerelease --latest=false
-            exit $LASTEXITCODE
-          }
-          if (($result -join "`n").Trim() -cne 'release not found') {
+          } elseif (($result -join "`n").Trim() -cne 'release not found') {
             throw "Could not check the prerelease $tag. $result"
+          }
+
+          # Keep GitHub's source archives on the same commit as the preview binary.
+          $tagCommit = gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            if ($tagCommit -cne $env:GITHUB_SHA) {
+              gh api "repos/$repo/git/refs/tags/$tag" --method PATCH --raw-field "sha=$env:GITHUB_SHA" --field force=true --silent
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } elseif (($tagCommit -join "`n") -notmatch '\(HTTP 404\)') {
+            throw "Could not check the preview tag $tag. $tagCommit"
           }
 
           $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           @(
-            "Windows x64 Release build from main, compiled against KSA $env:KSA_VERSION."
+            "**Untested preview.** Windows x64 Release build from main, compiled against KSA $env:KSA_VERSION."
             ''
             "- KSA build $env:KSA_BUILD"
             "- Mod commit $env:GITHUB_SHA"
             "- Assembly commit $env:ASSEMBLIES_COMMIT"
-            ''
-            'Extract the mod ZIP into the game installation under Content/KSA_XR.'
           ) | Set-Content -LiteralPath $notes -Encoding utf8
-          $modCommit = $env:GITHUB_SHA.Substring(0, 7)
-          gh release create $tag $archive --repo $repo --target $env:GITHUB_SHA --prerelease --latest=false `
-            --title "KSA_XR main preview for KSA build $env:KSA_BUILD ($modCommit)" --notes-file $notes
-          exit $LASTEXITCODE
+          $title = "KSA_XR main preview for KSA build $env:KSA_BUILD"
+          if (-not $release) {
+            gh release create $tag $archive --repo $repo --target $env:GITHUB_SHA --prerelease --latest=false --title $title --notes-file $notes
+            exit $LASTEXITCODE
+          }
+
+          gh release edit $tag --repo $repo --target $env:GITHUB_SHA --draft=false --prerelease --latest=false --title $title --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($old in $release.assets) {
+            if ($old.name -cmatch $env:PREVIEW_ASSET_PATTERN -and $old.name -cne $archive) {
+              gh release delete-asset $tag $old.name --repo $repo --yes
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
