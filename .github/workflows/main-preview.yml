@@ -152,8 +152,8 @@ jobs:
               $source = (Resolve-Path -LiteralPath (Join-Path $output $file)).Path
               [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $source, $file)
             }
-            $license = (Resolve-Path -LiteralPath 'LICENSE').Path
-            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $license, 'LICENSE')
+            $license = (Resolve-Path -LiteralPath 'LICENSE.txt').Path
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $license, 'LICENSE.txt')
 
             $manifest = [System.IO.StreamWriter]::new($archive.CreateEntry('BUILD.txt').Open())
             try {
