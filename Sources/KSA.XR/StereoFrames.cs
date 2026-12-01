@@ -38,6 +38,7 @@ namespace KSA.XR
 		internal ExhaustPass EngineExhaust { get; } = new();
 		internal OceanPass Ocean { get; } = new();
 		internal RingPass Rings { get; } = new();
+		internal SunShadowPass SunShadows { get; } = new();
 
 		private void ResetRenderingStateTracking()
 		{

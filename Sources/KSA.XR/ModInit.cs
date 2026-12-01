@@ -27,6 +27,7 @@ namespace KSA.XR
 				ExhaustPassPatches.Install();
 				OceanPassPatches.Install();
 				RingPassPatches.Install();
+				SunShadowPassPatches.Install();
 				Logger.message("Harmony patches have been installed.");
 				openxr = new OpenXR();
 				ui = new DebugUI();

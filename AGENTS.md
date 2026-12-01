@@ -31,6 +31,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
 - `Sources/KSA.XR/ControllerSkinning.cs`: imports rigid skin parts into joint bind space for the existing static mesh renderer. Joint node associations are retained for later animation.
 - `Sources/KSA.XR/XrViewports.cs`: secondary viewport leases, eye camera setup, and Harmony frame hooks.
 - `Sources/KSA.XR/StereoFrames.cs`: stereo frame preparation and completion, eye output tracking, and Vulkan copies.
+- `Sources/KSA.XR/SunShadowPass.cs`: same-frame Sun shadow reuse for the leased eye viewports, with per-eye sampling uniforms.
 - `Sources/KSA.XR/GizmoPassPatches.cs`: sizes KSA's shared gizmo color and depth attachments for every registered gizmo view.
 - `Sources/KSA.XR/ExhaustPass.cs`: reuses KSA's prepared nozzle plumes and records the native exhaust effect with per-eye resources. [Exhaust pass and resource lifetime](docs/render-path-differences.md#engine-exhaust)
 - `Sources/KSA.XR/OceanPass.cs`: records the native ocean surface with per-eye depth and refraction inputs and wave data shared between the eyes. [Ocean pass and resource lifetime](docs/render-path-differences.md#ocean)
@@ -79,8 +80,10 @@ KSA.Program.OnFrame
      -> Core.Renderer.TryAcquireNextFrame
   -> Program.Render
      -> Program.RenderGame
-        -> Program.RenderViewport (visible secondary views)
+        -> Program.RenderViewport (visible secondary views at the normal call site)
+        -> terrain Sun and cascaded shadow passes
         -> desktop scene, composite and UI
+        -> Program.RenderViewport (deferred eye calls when Sun maps are available)
   -> Program.PostRender
      -> Core.Renderer.TrySubmitFrame
         -> Graphics queue submission and window presentation
@@ -101,10 +104,16 @@ Current assembly inspection has shown `Program.RenderGame` coordinating simulati
 
 1. Claim two secondary views through `ViewportRegistry` on session creation. Their resize requests use the actual per-eye swapchain extents. KSA applies the requests through its native viewport rebuild path, including when the views are hidden.
 2. In the `Program.OnPreRender` prefix, wait and begin the XR frame after the normal desktop camera and UI update. Once both targets are ready, locate poses for one display time, set up both cameras, and show the leased views.
-3. KSA prepares and records both secondary views and the normal desktop view. The `RenderViewport` postfix records each eye's resolved image handle and generation. The `TrySubmitFrame` postfix tracks successful submission for that renderer and game frame.
+3. KSA prepares and records both secondary views and the normal desktop view. When current Sun shadow data is available, the mod defers only the eye calls to the end of `RenderGame` in the same command buffer. The `RenderViewport` postfix records each eye's resolved image handle and generation. The `TrySubmitFrame` postfix tracks successful submission for that renderer and game frame.
 4. In the StarMap after-frame callback, confirm both outputs still match the submitted frame, then acquire, wait, blit, release, and end the XR frame. Hide both views and clear the tracking for the next frame. A skipped render or failed validation ends with zero layers. The `Program.OnFrame` finalizer handles exceptional exits.
 
 KSA owns the eye render targets and their resize lifecycle. Check ownership, actual extent, image identity, and generation before recording a copy. The leases consume two of four secondary camera slots. Releasing them makes those slots available again and requests their previous target sizes.
+
+### Shared Sun shadows
+
+- Verify the original secondary draw call, both native shadow passes and any filtering, and the end of the acquired graphics command buffer in `RenderGame`. Defer only the leased eyes from the native visible viewport loop. Ordinary secondary views retain their original ordering.
+- Capture fresh native terrain and cascade uniforms for the same KSA resource frame and account for the original camera's ECL origin. For row-vector matrices, prepend a translation by `eye.PositionEcl - shadowOriginEcl`. Subtract in double precision before packing. Desktop shadow coverage and the native cascade splits govern the first implementation.
+- Allocate independent uniform slots for both eyes in each fenced game resource frame. Reuse the native layouts and bindless texture handles. Restore the native CPU-side descriptor handles, offsets and rendered viewport after recording, including on an exception. Keep secondary forward lighting and use the native shadow image barriers. [Render path comparison](docs/render-path-differences.md#sun-shadows)
 
 ### Session pause and resume
 
