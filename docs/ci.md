@@ -1,0 +1,31 @@
+# Main preview builds
+
+The [Main preview workflow](../.github/workflows/main-preview.yml) runs on pushes to `main`, every day at 04:17 UTC, and on manual runs from `main`. The nightly run picks up assembly updates when the mod source stays the same.
+
+The workflow checks out the latest `main` commit from `Ybalrid/ksa-private-assemblies`. It expects the DLLs and `VERSION.txt` at the repository root. Tag each assembly snapshot with the build number in `VERSION.txt` and push the branch and tag together. CI checks that the tag points to the checked-out commit and that the number matches the fourth component of `KSA.dll`'s assembly version.
+
+GitHub Actions builds Windows x64 Release with .NET 10. The ZIP contains the mod, its runtime dependencies, and a `BUILD.txt` with the full KSA version and both source commits. The private game assemblies are compile references. The artifact and prerelease both use the same ZIP, with a filename that identifies the KSA build and commit pair. A repeated build of the same pair reuses its prerelease.
+
+## Set up the assembly checkout
+
+1. Generate a dedicated key in PowerShell. Press Enter twice at the passphrase prompts so the runner can use the key unattended.
+
+   ```powershell
+   $ksaCiKey = Join-Path $env:USERPROFILE '.ssh\ksa_xr_assemblies_ci'
+   New-Item -ItemType Directory -Force -Path (Split-Path $ksaCiKey) | Out-Null
+   ssh-keygen -t ed25519 -C 'KSA_XR GitHub Actions' -f $ksaCiKey
+   ```
+
+2. In **ksa-private-assemblies → Settings → Deploy keys → Add deploy key**, paste the contents of `ksa_xr_assemblies_ci.pub`. Use a title such as `KSA_XR Actions` and leave **Allow write access** unchecked. [Deploy key settings](https://github.com/Ybalrid/ksa-private-assemblies/settings/keys) · [GitHub deploy key guide](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
+
+   ```powershell
+   Get-Content -LiteralPath "$ksaCiKey.pub" -Raw | Set-Clipboard
+   ```
+
+3. In **KSA_XR → Settings → Secrets and variables → Actions → New repository secret**, name it `KSA_ASSEMBLIES_DEPLOY_KEY`. Paste the entire `ksa_xr_assemblies_ci` private key, including its BEGIN and END lines. [Actions secret settings](https://github.com/Ybalrid/KSA_XR/settings/secrets/actions) · [GitHub Actions secret guide](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#creating-secrets-for-a-repository)
+
+   ```powershell
+   Get-Content -LiteralPath $ksaCiKey -Raw | Set-Clipboard
+   ```
+
+4. Once the workflow is on `main`, open **Actions → Main preview → Run workflow** and select `main`. The first run should show the checked KSA version, a ZIP under **Artifacts**, and a prerelease under **Releases**. Publishing uses GitHub Actions' built-in token with `contents: write` on the publish job. [Main preview runs](https://github.com/Ybalrid/KSA_XR/actions/workflows/main-preview.yml)

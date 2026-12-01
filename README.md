@@ -19,7 +19,7 @@ Note: the above may not apply to the released build, as it may be required to bu
 ## Installation
 
 - Download and install [StarMap](https://github.com/StarMapLoader/StarMap) first.
-- Download the latest archive from the Releases tab on GitHub.
+- Download the mod ZIP from the Releases tab on GitHub. Main previews are labeled with the KSA build they target.
 - Extract the zip content into `Kitten Space Agency\Content\KSA_XR`
 - Add the following to `Documents\My Games\Kitten Space Agency\manifest.toml`
 
@@ -59,7 +59,7 @@ Managed by NuGet
 - Lib.Harmony
 - OpenXR.Loader
 - OpenXR.NET[OpenXR](Sources/KSA.XR/OpenXR.cs)
-- StarMap.API (From their GitHub NuGet repo)
+- StarMap.API
 
 ## XR Runtime feature check
 
@@ -75,4 +75,6 @@ For ease of development, this repository has a few convenience things:
 - `make_mod_junction.bat` is a script that will go (re)create a directory junction inside the Contents directory with the **64bit debug ouptut folder**
 - The `.csproj` file implements a build step that copies all the necessary DLLs into this folder from the dependencies. This effectively allows to run the mod directly from Visual Studio
 - A debug launch option will start StarMap.exe in the debugger.
+
+The Main preview workflow builds Windows x64 Release archives for specific KSA builds. [CI and deploy key setup](docs/ci.md)
 

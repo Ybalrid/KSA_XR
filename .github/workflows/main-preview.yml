@@ -1,0 +1,206 @@
+name: Main preview
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-preview
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    outputs:
+      ksa_build: ${{ steps.version.outputs.ksa_build }}
+      ksa_version: ${{ steps.version.outputs.ksa_version }}
+      assemblies_commit: ${{ steps.version.outputs.assemblies_commit }}
+      release_tag: ${{ steps.version.outputs.release_tag }}
+      archive: ${{ steps.version.outputs.archive }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Check out the mod
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: mod
+          persist-credentials: false
+
+      - name: Check out the game assemblies
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ybalrid/ksa-private-assemblies
+          ref: main
+          path: ksa-assemblies
+          ssh-key: ${{ secrets.KSA_ASSEMBLIES_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-tags: true
+          sparse-checkout: |
+            /VERSION.txt
+            /*.dll
+          sparse-checkout-cone-mode: false
+
+      - name: Verify the KSA build
+        id: version
+        working-directory: ksa-assemblies
+        run: |
+          $build = (Get-Content -LiteralPath 'VERSION.txt' -Raw).Trim()
+          if ($build -cnotmatch '^[0-9]+$') {
+            throw 'VERSION.txt must contain the numeric KSA build number.'
+          }
+
+          $version = [System.Reflection.AssemblyName]::GetAssemblyName((Resolve-Path 'KSA.dll').Path).Version
+          if ($build -cne [string]$version.Revision) {
+            throw "VERSION.txt says $build, but KSA.dll reports $version."
+          }
+
+          $commit = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tagCommit = git rev-parse --verify "refs/tags/${build}^{commit}"
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $commit) {
+            throw "Assembly commit $commit must have tag $build. Push main and the matching build tag."
+          }
+
+          $suffix = "$build-$($env:GITHUB_SHA.Substring(0, 12))-$($commit.Substring(0, 12))"
+          @(
+            "ksa_build=$build"
+            "ksa_version=$version"
+            "assemblies_commit=$commit"
+            "release_tag=preview-ksa-$suffix"
+            "archive=KSA_XR-ksa-$suffix.zip"
+          ) >> $env:GITHUB_OUTPUT
+          Write-Host "Building against KSA $version from $commit."
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Release x64
+        working-directory: mod
+        run: |
+          $assemblies = Join-Path $env:GITHUB_WORKSPACE 'ksa-assemblies'
+          dotnet build KSA_XR.csproj -c Release -p:Platform=x64 "-p:KSADir=$assemblies/"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package the mod
+        working-directory: mod
+        env:
+          ARCHIVE: ${{ steps.version.outputs.archive }}
+          KSA_VERSION: ${{ steps.version.outputs.ksa_version }}
+          ASSEMBLIES_COMMIT: ${{ steps.version.outputs.assemblies_commit }}
+        run: |
+          $output = 'bin/x64/Release/net10.0-windows'
+          $archivePath = Join-Path $env:RUNNER_TEMP $env:ARCHIVE
+          $archive = [System.IO.Compression.ZipFile]::Open($archivePath, 'Create')
+          try {
+            # Explicitly list only files shipped with the mod.
+            foreach ($file in @(
+              'KSA_XR.dll'
+              'KSA_XR.deps.json'
+              'mod.toml'
+              '0Harmony.dll'
+              'Evergine.Bindings.OpenXR.dll'
+              'StarMap.API.dll'
+              'openxr_loader.dll'
+              'Assets/GenericXRMotionController/LICENSE.md'
+            )) {
+              $source = (Resolve-Path -LiteralPath (Join-Path $output $file)).Path
+              [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $source, $file)
+            }
+            $license = (Resolve-Path -LiteralPath 'LICENSE').Path
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $license, 'LICENSE')
+
+            $manifest = [System.IO.StreamWriter]::new($archive.CreateEntry('BUILD.txt').Open())
+            try {
+              $manifest.WriteLine("KSA version $env:KSA_VERSION")
+              $manifest.WriteLine("Mod commit $env:GITHUB_SHA")
+              $manifest.WriteLine("Assembly commit $env:ASSEMBLIES_COMMIT")
+            } finally {
+              $manifest.Dispose()
+            }
+          } finally {
+            $archive.Dispose()
+          }
+
+      - name: Upload the preview ZIP
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/${{ steps.version.outputs.archive }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the preview ZIP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+          KSA_BUILD: ${{ needs.build.outputs.ksa_build }}
+          KSA_VERSION: ${{ needs.build.outputs.ksa_version }}
+          ASSEMBLIES_COMMIT: ${{ needs.build.outputs.assemblies_commit }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $tag = $env:RELEASE_TAG
+          $archive = $env:ARCHIVE
+          $result = gh release view $tag --repo $repo --json isDraft,isPrerelease,targetCommitish,assets 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            $release = ($result -join "`n") | ConvertFrom-Json
+            if (-not $release.isDraft) {
+              $asset = $release.assets | Where-Object { $_.name -ceq $archive -and $_.state -eq 'uploaded' }
+              if (-not $release.isPrerelease -or -not $asset) {
+                throw "Release $tag already exists without the expected preview asset."
+              }
+              Write-Host "Preview $tag is already published."
+              return
+            }
+            if ($release.targetCommitish -cne $env:GITHUB_SHA) {
+              throw "Draft $tag has an unexpected target commit."
+            }
+            gh release upload $tag $archive --repo $repo --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --repo $repo --draft=false --prerelease --latest=false
+            exit $LASTEXITCODE
+          }
+          if (($result -join "`n").Trim() -cne 'release not found') {
+            throw "Could not check the prerelease $tag. $result"
+          }
+
+          $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          @(
+            "Windows x64 Release build from main, compiled against KSA $env:KSA_VERSION."
+            ''
+            "- KSA build $env:KSA_BUILD"
+            "- Mod commit $env:GITHUB_SHA"
+            "- Assembly commit $env:ASSEMBLIES_COMMIT"
+            ''
+            'Extract the mod ZIP into the game installation under Content/KSA_XR.'
+          ) | Set-Content -LiteralPath $notes -Encoding utf8
+          $modCommit = $env:GITHUB_SHA.Substring(0, 7)
+          gh release create $tag $archive --repo $repo --target $env:GITHUB_SHA --prerelease --latest=false `
+            --title "KSA_XR main preview for KSA build $env:KSA_BUILD ($modCommit)" --notes-file $notes
+          exit $LASTEXITCODE
