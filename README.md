@@ -1,4 +1,4 @@
-# KSA_XR [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+# KSA_XR [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT) [![Main preview](https://github.com/Ybalrid/KSA_XR/actions/workflows/main-preview.yml/badge.svg)](https://github.com/Ybalrid/KSA_XR/actions/workflows/main-preview.yml)
 
 [OpenXR 1.0](https://www.khronos.org/openxr/) support for [Kittens Space Agency](https://ahwoo.com/app/100000/kitten-space-agency)
 
