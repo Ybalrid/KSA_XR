@@ -136,9 +136,11 @@ jobs:
           ASSEMBLIES_COMMIT: ${{ steps.version.outputs.assemblies_commit }}
         run: |
           $output = 'bin/x64/Release/net10.0-windows'
+          $archiveRoot = 'KSA_XR/'
           $archivePath = Join-Path $env:RUNNER_TEMP $env:ARCHIVE
           $archive = [System.IO.Compression.ZipFile]::Open($archivePath, 'Create')
           try {
+            [void]$archive.CreateEntry($archiveRoot)
             # Explicitly list only files shipped with the mod.
             foreach ($file in @(
               'KSA_XR.dll'
@@ -150,12 +152,12 @@ jobs:
               'Assets/GenericXRMotionController/LICENSE.md'
             )) {
               $source = (Resolve-Path -LiteralPath (Join-Path $output $file)).Path
-              [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $source, $file)
+              [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $source, "$archiveRoot$file")
             }
             $license = (Resolve-Path -LiteralPath 'LICENSE.txt').Path
-            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $license, 'LICENSE.txt')
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $license, "${archiveRoot}LICENSE.txt")
 
-            $manifest = [System.IO.StreamWriter]::new($archive.CreateEntry('BUILD.txt').Open())
+            $manifest = [System.IO.StreamWriter]::new($archive.CreateEntry("${archiveRoot}BUILD.txt").Open())
             try {
               $manifest.WriteLine("KSA version $env:KSA_VERSION")
               $manifest.WriteLine("Mod commit $env:GITHUB_SHA")

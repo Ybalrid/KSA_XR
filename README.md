@@ -20,7 +20,7 @@ Note: the above may not apply to the released build, as it may be required to bu
 
 - Download and install [StarMap](https://github.com/StarMapLoader/StarMap) first.
 - Download the mod ZIP from the Releases tab on GitHub. Main previews are labeled with the KSA build they target.
-- Extract the zip content into `Kitten Space Agency\Content\KSA_XR`
+- Extract the ZIP so `mod.toml` ends up at `Kitten Space Agency\Content\KSA_XR\mod.toml`.
 - Add the following to `Documents\My Games\Kitten Space Agency\manifest.toml`
 
 ```toml
