@@ -57,8 +57,8 @@ The generic controller assets come from [WebXR Input Profiles](https://github.co
 Managed by NuGet
 
 - Lib.Harmony
-- OpenXR.Loader
-- OpenXR.NET[OpenXR](Sources/KSA.XR/OpenXR.cs)
+- OpenXR.Loader (vendored in `nuget/`)
+- OpenXR.NET
 - StarMap.API
 
 ## XR Runtime feature check
