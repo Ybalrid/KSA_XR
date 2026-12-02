@@ -6,7 +6,7 @@ The workflow checks out the latest `main` commit from `Ybalrid/ksa-private-assem
 
 GitHub Actions builds Windows x64 Release with .NET 10. The ZIP has one top-level directory, `KSA_XR/`. It contains `mod.toml`, the mod DLL, its bundled dependencies and a `BUILD.txt` with the full KSA version and both source commits. StarMap supplies Harmony, and the game supplies its own assemblies.
 
-The [rolling prerelease](https://github.com/Ybalrid/KSA_XR/releases/tag/main-preview) is marked as an untested preview. When either commit changes, the workflow uploads the new ZIP, updates the release notes and tag, and removes the previous preview ZIP. The release requires an editable tag and assets. The Actions copy of the ZIP expires after three days. [GitHub release settings](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+The [rolling prerelease](https://github.com/Ybalrid/KSA_XR/releases/tag/main-preview) is marked as an untested preview. When either commit changes, the workflow uploads the new ZIP to a draft, refreshes the annotated tag, then replaces the previous release at the same URL with a fresh publication date. A retry can reuse the staged ZIP if publication fails. The Actions copy of the ZIP expires after three days. [GitHub release settings](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
 
 ## Set up the assembly checkout
 

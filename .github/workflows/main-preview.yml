@@ -222,33 +222,65 @@ jobs:
             Rename-Item -LiteralPath $downloaded[0].FullName -NewName $archive
           }
 
-          $release = $null
-          $result = gh release view $tag --repo $repo --json isDraft,isPrerelease,isImmutable,assets 2>&1
-          if ($LASTEXITCODE -eq 0) {
-            $release = ($result -join "`n") | ConvertFrom-Json
-            if (-not $release.isPrerelease -or $release.isImmutable) {
-              throw "The $tag release must be an editable prerelease."
+          function Get-PreviewRelease($releaseTag) {
+            $result = gh release view $releaseTag --repo $repo --json isDraft,isPrerelease,isImmutable,assets 2>&1
+            if ($LASTEXITCODE -eq 0) {
+              $release = ($result -join "`n") | ConvertFrom-Json
+              if (-not $release.isPrerelease -or $release.isImmutable) {
+                throw "The $releaseTag release must be an editable prerelease."
+              }
+              return $release
             }
-            $asset = $release.assets | Where-Object { $_.name -ceq $archive -and $_.state -eq 'uploaded' }
-            if (-not $asset) {
-              # Keep the previous ZIP available until the replacement has uploaded.
-              gh release upload $tag $archive --repo $repo --clobber
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (($result -join "`n").Trim() -cne 'release not found') {
+              throw "Could not check the prerelease $releaseTag. $result"
             }
-          } elseif (($result -join "`n").Trim() -cne 'release not found') {
-            throw "Could not check the prerelease $tag. $result"
           }
 
-          # Keep GitHub's source archives on the same commit as the preview binary.
-          $tagCommit = gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha 2>&1
-          if ($LASTEXITCODE -eq 0) {
-            if ($tagCommit -cne $env:GITHUB_SHA) {
-              gh api "repos/$repo/git/refs/tags/$tag" --method PATCH --raw-field "sha=$env:GITHUB_SHA" --field force=true --silent
+          $release = Get-PreviewRelease $tag
+          $publishedAsset = $release.assets | Where-Object { $_.name -ceq $archive -and $_.state -eq 'uploaded' }
+          if ($release -and -not $release.isDraft -and $publishedAsset) {
+            Write-Host 'This preview has already been published.'
+            return
+          }
+
+          # Stage the new ZIP before replacing the public release.
+          $draftTag = "$tag-staging"
+          $draft = Get-PreviewRelease $draftTag
+          if ($draft -and -not $draft.isDraft) {
+            throw "Expected $draftTag to be a draft."
+          }
+          if (-not $draft) {
+            gh release create $draftTag $archive --repo $repo --target $env:GITHUB_SHA --draft --prerelease --latest=false
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $stagedAsset = $draft.assets | Where-Object { $_.name -ceq $archive -and $_.state -eq 'uploaded' }
+            if (-not $stagedAsset) {
+              gh release upload $draftTag $archive --repo $repo --clobber
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-          } elseif (($tagCommit -join "`n") -notmatch '\(HTTP 404\)') {
-            throw "Could not check the preview tag $tag. $tagCommit"
+            foreach ($old in $draft.assets) {
+              if ($old.name -cmatch $env:PREVIEW_ASSET_PATTERN -and $old.name -cne $archive) {
+                gh release delete-asset $draftTag $old.name --repo $repo --yes
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              }
+            }
           }
+
+          # Give the tag a fresh date even on assembly-only builds.
+          $tagObject = gh api "repos/$repo/git/tags" --method POST --raw-field "tag=$tag" `
+            --raw-field "message=KSA_XR preview for KSA build $env:KSA_BUILD" --raw-field "object=$env:GITHUB_SHA" --raw-field type=commit `
+            --raw-field "tagger[name]=GitHub Actions" --raw-field "tagger[email]=41898282+github-actions[bot]@users.noreply.github.com" `
+            --jq .sha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tagRef = gh api "repos/$repo/git/ref/tags/$tag" --silent 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            gh api "repos/$repo/git/refs/tags/$tag" --method PATCH --raw-field "sha=$tagObject" --field force=true --silent
+          } elseif (($tagRef -join "`n") -match '\(HTTP 404\)') {
+            gh api "repos/$repo/git/refs" --method POST --raw-field "ref=refs/tags/$tag" --raw-field "sha=$tagObject" --silent
+          } else {
+            throw "Could not check the preview tag $tag. $tagRef"
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           @(
@@ -259,16 +291,10 @@ jobs:
             "- Assembly commit $env:ASSEMBLIES_COMMIT"
           ) | Set-Content -LiteralPath $notes -Encoding utf8
           $title = "KSA_XR main preview for KSA build $env:KSA_BUILD"
-          if (-not $release) {
-            gh release create $tag $archive --repo $repo --target $env:GITHUB_SHA --prerelease --latest=false --title $title --notes-file $notes
-            exit $LASTEXITCODE
+          if ($release) {
+            gh release delete $tag --repo $repo --yes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-          gh release edit $tag --repo $repo --target $env:GITHUB_SHA --draft=false --prerelease --latest=false --title $title --notes-file $notes
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($old in $release.assets) {
-            if ($old.name -cmatch $env:PREVIEW_ASSET_PATTERN -and $old.name -cne $archive) {
-              gh release delete-asset $tag $old.name --repo $repo --yes
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-          }
+          gh release edit $draftTag --repo $repo --tag $tag --target $env:GITHUB_SHA --draft=false --prerelease --latest=false --title $title --notes-file $notes
+          exit $LASTEXITCODE
