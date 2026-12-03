@@ -10,10 +10,12 @@ namespace KSA.XR
 {
 	public partial class OpenXR
 	{
+
+		#region Feature Flags
 		public class EnabledFeatures
 		{
-			bool canLoadControllerModel;
-			bool canUseHandInteractions;
+			bool canLoadControllerModel = false;
+			bool canUseHandInteractions = false;
 
 			public bool CanLoadControllerModels => canLoadControllerModel;
 			public bool CanUseHandInteractions => canUseHandInteractions;
@@ -23,8 +25,18 @@ namespace KSA.XR
 				canLoadControllerModel = controllerModels;
 				canUseHandInteractions = handInteractions;
 			}
+
+			public EnabledFeatures()
+			{
+			}
 		}
 
+		private EnabledFeatures features = new EnabledFeatures();
+		public EnabledFeatures Features => features;
+
+		#endregion
+
+		#region RenderModel storage
 		public struct RenderModelGLB
 		{
 			public byte[] data;
@@ -50,27 +62,7 @@ namespace KSA.XR
 			return false;
 		}
 
-		EnabledFeatures features;
-		public EnabledFeatures Features => features;
-
-
-		public enum EyeIndex
-		{
-			Left = 0,
-			Right = 1,
-		};
-
-		public enum HandIndex
-		{
-			Left = 0,
-			Right = 1,
-		};
-
-		string? runtimeName;
-		string? systemName;
-		public string? RuntimeName => runtimeName;
-		public string? SystemName => systemName;
-
+		#endregion
 
 		#region OpenXR Version Macros (ported from C to C#)
 		static ulong XR_MAKE_VERSION(ulong major, ulong minor, ulong patch)
@@ -340,8 +332,27 @@ namespace KSA.XR
 		}
 		#endregion
 
+		#region OpenXR state
+		public enum EyeIndex
+		{
+			Left = 0,
+			Right = 1,
+		};
+
+		public enum HandIndex
+		{
+			Left = 0,
+			Right = 1,
+		};
+
 		private XrInstance instance;
 		public XrInstance Instance => instance;
+
+		string? runtimeName;
+		string? systemName;
+		public string? RuntimeName => runtimeName;
+		public string? SystemName => systemName;
+
 		private XrSession session;
 		public XrSession Session => session;
 
@@ -372,15 +383,11 @@ namespace KSA.XR
 
 		long xrDisplayTime = 0;
 		XrCompositionLayerProjectionView[] layerProjectionViews = new XrCompositionLayerProjectionView[2];
-
-		VkCommandPool copyCommandPool;
-		CommandBuffer copyCommandBuffer;
-		VkFence copyFence;
-		Brutal.VulkanApi.Instance? vkInstance;
-		Brutal.VulkanApi.Device? vkDevice;
-		Brutal.VulkanApi.Queue? vkQueue;
+		#endregion
 
 		#region OpenXR Debug Infrastructure
+#pragma warning disable CS0169 // Disable unused field warning for OpenXR debug infrastructure. They are only used in debug mode in the eventualty you use the debug messenger extension
+#pragma warning disable CS0414 // Disable unused field warning for OpenXR debug infrastructure. They are only used in debug mode in the eventualty you use the debug messenger extension
 		bool useDebugMessenger = false;
 		
 		//We need to define a type that matches the function pointer type used in the C api here.
@@ -435,8 +442,19 @@ namespace KSA.XR
 		}
 
 		XrDebugUtilsMessengerEXT DebugUtilsMessenger = new XrDebugUtilsMessengerEXT();
+
+#pragma warning restore CS0169
+#pragma warning restore CS0414
 		#endregion
 
+		#region Vulkan state
+		VkCommandPool copyCommandPool;
+		CommandBuffer copyCommandBuffer;
+		VkFence copyFence;
+		Brutal.VulkanApi.Instance? vkInstance;
+		Brutal.VulkanApi.Device? vkDevice;
+		Brutal.VulkanApi.Queue? vkQueue;
+		#endregion
 
 		/// <summary>
 		/// Initializes a new instance of the OpenXR class and prepares the necessary components for OpenXR functionality.
@@ -703,17 +721,28 @@ namespace KSA.XR
 		{
 			XrInstance instance;
 			WrangleOpenXRExtensions();
+
 			var instanceCreateInfo = new XrInstanceCreateInfo();
 			instanceCreateInfo.type = XrStructureType.XR_TYPE_INSTANCE_CREATE_INFO;
 
+			// As a good citizen of OpenXR, we should declare the version of the application and engine. This is not required, but it is a good practice.
+			// I **know** that "BRUTAL" is a framework, not an engine alright? :wink:
+			// BRUTAL also, does not have an actual version nubmber as far as I can tell. However, BRUTAL is mostly a thin C# wrapper around Vulkan.
+			// We are going to use the version of the BRUTAL assembly as the engine version, and the version of KSA.App assembly as the application version.
 			var KSAversion = typeof(KSA.App).Assembly.GetName().Version;
 			var BrutalVulkanVersion = typeof(Brutal.VulkanApi.Instance).Assembly.GetName().Version;
 
+			//TODO we set tou use API 1.0.0 while we were still using a loader made only for OpenXR 1.0. We should evaluate the actual supported versions of OpenXR for the runtimes.
+			// OpenXR 1.1 might have convenience features in its maintenance extensions that we might want to use. Currently, this is not important.
 			instanceCreateInfo.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0); //OPENXR_API_VERSION_1_0
+
+			//I am kind of happy with the version number bit packing funciton I made for storignt this, you should look at it. It should support up to 2255.15.1048575. Since the 2nd term is the month, we should be good to go up until December 2255. I am not sure if we will be around that long, but hey, you never know. 
 			if (KSAversion != null)
 				instanceCreateInfo.applicationInfo.applicationVersion = PackVersion(KSAversion.Major, KSAversion.Minor, KSAversion.Revision);
 			if (BrutalVulkanVersion != null)
 				instanceCreateInfo.applicationInfo.engineVersion = PackVersion(BrutalVulkanVersion.Major, BrutalVulkanVersion.Minor, BrutalVulkanVersion.Revision);
+			
+			
 			WriteStringToBuffer("BRUTAL", instanceCreateInfo.applicationInfo.engineName);
 			WriteStringToBuffer("KittenSpaceAgency (KSA_XR mod)", instanceCreateInfo.applicationInfo.applicationName);
 

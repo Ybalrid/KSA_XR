@@ -126,8 +126,12 @@ namespace KSA.XR
 				{
 					// The UI tracks resource ownership, not whether the runtime is paused.
 					XrSessionStarted = xr.Session.Handle != 0;
-					ImGui.Text($"OpenXR Runtime {xr.RuntimeName}");
-					ImGui.Text($"OpenXR System {xr.SystemName}");
+					
+					var runtimeName = xr.RuntimeName != null ? xr.RuntimeName : "Unknown";
+					var systemName = xr.SystemName != null ? xr.SystemName : "Unknown";
+
+					ImGui.Text($"OpenXR Runtime {runtimeName}");
+					ImGui.Text($"OpenXR System {systemName}");
 					ImGui.Text($"System's viewconfig type {xr.ViewConfigurationType}");
 #if DEBUG
 					ImGui.Checkbox("Render eye viewports only (diagnostic)", ref xr.RenderEyeViewportsOnly);
