@@ -102,7 +102,7 @@ namespace KSA.XR
 			for (int eye = 0; eye < eyes.Length; ++eye)
 			{
 				var viewport = eyes[eye].Viewport!;
-				viewport.SetInsideVehicle((anchorViewport.State & ViewportStateFlags.InsideVehicle) != 0);
+				viewport.SetInsideVehicle(anchorViewport.RendersInterior());
 				ApplyEyeCamera(anchor, viewport.BaseCamera, anchorPosition, anchorRotation, views[eye].pose, fovs[eye], dt);
 			}
 
