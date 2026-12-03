@@ -70,13 +70,17 @@ namespace KSA.XR
 			}
 		}
 
-		internal RenderImage? GetSizedColorImage(int eye, int2 size)
+		internal RenderImage? GetColorImage(int eye, bool useComposite, int2? size = null)
 		{
-			if (!ViewportRegistry.TryGetOwned(eyes[eye], out var viewport) || viewport.Size != size)
+			if (!ViewportRegistry.TryGetOwned(eyes[eye], out var viewport))
 				return null;
 
-			var color = viewport.OffscreenTarget.ColorImage;
-			return color != null && color.Width == size.X && color.Height == size.Y ? color : null;
+			var color = (useComposite ? viewport.MainTarget : viewport.OffscreenTarget)?.ColorImage;
+			if (color is not { Samples: VkSampleCountFlags._1Bit })
+				return null;
+			if (size is { } extent && (viewport.Size != extent || color.Width != extent.X || color.Height != extent.Y))
+				return null;
+			return color;
 		}
 
 		internal int IndexOf(IViewport viewport)

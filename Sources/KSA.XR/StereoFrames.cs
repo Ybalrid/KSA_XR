@@ -5,6 +5,7 @@ using Brutal.VulkanApi.Abstractions;
 using Evergine.Bindings.OpenXR;
 using KSA.Rendering;
 using RenderCore;
+using VkImageUsageFlags = Brutal.VulkanApi.VkImageUsageFlags;
 using static Evergine.Bindings.OpenXR.OpenXRNative;
 
 namespace KSA.XR
@@ -27,6 +28,7 @@ namespace KSA.XR
 		private string? lastStereoError;
 		private VkFormat eyeSourceFormat;
 		private VkFilter eyeBlitFilter;
+		private RenderImage? eyeCompositeTransferImage;
 #if DEBUG
 		internal bool RenderEyeViewportsOnly;
 		private bool loggedNativeEyeCompletion;
@@ -39,6 +41,91 @@ namespace KSA.XR
 		internal OceanPass Ocean { get; } = new();
 		internal RingPass Rings { get; } = new();
 		internal SunShadowPass SunShadows { get; } = new();
+
+		private VkFormat ConfigureEyeTransfer(global::Core.Renderer renderer)
+		{
+			VkFormatFeatureFlags Features(VkFormat format) => renderer.PhysicalDevice.GetFormatProperties(format).OptimalTilingFeatures;
+
+			var format = VkFormat.Undefined;
+			var source = xrViewports.GetColorImage(0, useComposite: true);
+			// The inspected KSA composite writes SDR display values into this float format.
+			if (source is { Format: VkFormat.B10G11R11UfloatPack32 } &&
+				xrViewports.GetColorImage(1, useComposite: true)?.Format == source.Format &&
+				(Features(source.Format) & VkFormatFeatureFlags.BlitSrcBit) != 0)
+			{
+				const VkFormatFeatureFlags swapchainFeatures = VkFormatFeatureFlags.TransferDstBit | VkFormatFeatureFlags.ColorAttachmentBit;
+				// Single-sample RenderImage also adds sampled and color attachment usage.
+				const VkFormatFeatureFlags transferFeatures = VkFormatFeatureFlags.BlitDstBit | VkFormatFeatureFlags.TransferSrcBit | VkFormatFeatureFlags.TransferDstBit |
+					VkFormatFeatureFlags.SampledImageBit | VkFormatFeatureFlags.ColorAttachmentBit;
+				foreach (var candidate in compatibleSwapchainVulkanFormat)
+				{
+					var transferFormat = candidate switch
+					{
+						VkFormat.R8G8B8A8SRGB => VkFormat.R8G8B8A8UNorm,
+						VkFormat.B8G8R8A8SRGB => VkFormat.B8G8R8A8UNorm,
+						_ => VkFormat.Undefined
+					};
+					if (transferFormat == VkFormat.Undefined ||
+						(Features(candidate) & swapchainFeatures) != swapchainFeatures ||
+						(Features(transferFormat) & transferFeatures) != transferFeatures)
+						continue;
+
+					eyeCompositeTransferImage = new RenderImage(new RenderImageCreateInfo
+					{
+						Name = "XR composite transfer",
+						Allocator = renderer.Allocator,
+						Device = renderer.Device,
+						Width = Math.Max(eyeRenderTargetSizes[0].X, eyeRenderTargetSizes[1].X),
+						Height = Math.Max(eyeRenderTargetSizes[0].Y, eyeRenderTargetSizes[1].Y),
+						Format = transferFormat,
+						Usage = VkImageUsageFlags.TransferSrcBit | VkImageUsageFlags.TransferDstBit
+					});
+					format = candidate;
+					break;
+				}
+			}
+
+			if (format == VkFormat.Undefined)
+			{
+				source = xrViewports.GetColorImage(0, useComposite: false);
+				if (source == null || xrViewports.GetColorImage(1, useComposite: false)?.Format != source.Format ||
+					(Features(source.Format) & VkFormatFeatureFlags.BlitSrcBit) == 0)
+					throw new InvalidOperationException("The secondary viewports need matching resolved color formats that support blitting.");
+
+				// Respect the runtime's preference order for the resolved scene color path.
+				const VkFormatFeatureFlags destinationFeatures = VkFormatFeatureFlags.BlitDstBit | VkFormatFeatureFlags.ColorAttachmentBit;
+				format = compatibleSwapchainVulkanFormat.FirstOrDefault(candidate =>
+					(candidate == source.Format || IsEyeSwapchainColorFormat(candidate)) &&
+					(Features(candidate) & destinationFeatures) == destinationFeatures);
+				if (format == VkFormat.Undefined)
+					throw new InvalidOperationException("OpenXR did not offer a compatible color blit format.");
+
+				Logger.message($"XR using OffscreenTarget.ColorImage ({source.Format} → {format}); no compatible final composite transfer.");
+			}
+			else
+			{
+				Logger.message($"XR using MainTarget.ColorImage with KSA's final composite ({source!.Format} → {eyeCompositeTransferImage!.Format} → {format}).");
+			}
+
+			eyeSourceFormat = source!.Format;
+			eyeBlitFilter = (Features(eyeSourceFormat) & VkFormatFeatureFlags.SampledImageFilterLinearBit) != 0 ? VkFilter.Linear : VkFilter.Nearest;
+			return format;
+		}
+
+		private static bool IsEyeSwapchainColorFormat(VkFormat format) => format is
+			VkFormat.R8G8B8A8SRGB or VkFormat.B8G8R8A8SRGB or
+			VkFormat.R8G8B8A8UNorm or VkFormat.B8G8R8A8UNorm or
+			VkFormat.A2R10G10B10UNormPack32 or VkFormat.A2B10G10R10UNormPack32 or
+			VkFormat.R16G16B16A16SFloat;
+
+		private RenderImage? GetEyeCopySource(int eye) =>
+			xrViewports.GetColorImage(eye, eyeCompositeTransferImage != null, eyeRenderTargetSizes[eye]);
+
+		private void ClearEyeTransferImage()
+		{
+			eyeCompositeTransferImage?.Dispose();
+			eyeCompositeTransferImage = null;
+		}
 
 		private void ResetRenderingStateTracking()
 		{
@@ -77,7 +164,7 @@ namespace KSA.XR
 				{
 					// The normal viewport update applies resize requests before this
 					// hook. Wait for both full-sized targets before showing either eye.
-					var color = xrViewports.GetSizedColorImage(eye, eyeRenderTargetSizes[eye]);
+					var color = GetEyeCopySource(eye);
 					if (color == null) return;
 					if (color.Format != eyeSourceFormat)
 						throw new InvalidOperationException($"XR eye source format changed from {eyeSourceFormat} to {color.Format}.");
@@ -115,7 +202,7 @@ namespace KSA.XR
 		internal void RecordEyeOutput(IViewport viewport)
 		{
 			if (!TryGetStereoEye(viewport, out int eye, out _)) return;
-			if (xrViewports.GetSizedColorImage(eye, eyeRenderTargetSizes[eye]) is { } color)
+			if (GetEyeCopySource(eye) is { } color)
 				recordedEyes[eye] = new RecordedEye(color, color.Image, color.Generation);
 		}
 
@@ -230,10 +317,10 @@ namespace KSA.XR
 			for (int eye = 0; eye < recordedEyes.Length; ++eye)
 			{
 				if (recordedEyes[eye] is not { } output) return false;
-				var current = xrViewports.GetSizedColorImage(eye, eyeRenderTargetSizes[eye]);
+				var current = GetEyeCopySource(eye);
 				if (!ReferenceEquals(current, output.Color) || output.Generation != output.Color.Generation ||
 					output.Image.VkHandle == 0 || output.Image.VkHandle != output.Color.Image.VkHandle ||
-					output.Color.GetState(0).Layout == VkImageLayout.Undefined)
+					output.Color.Format != eyeSourceFormat || output.Color.GetState(0).Layout == VkImageLayout.Undefined)
 					return false;
 			}
 			return recordedEyes[0]!.Value.Image.VkHandle != recordedEyes[1]!.Value.Image.VkHandle;
@@ -280,7 +367,7 @@ namespace KSA.XR
 				copyCommandBuffer.Reset(VkCommandBufferResetFlags.None);
 				copyCommandBuffer.Begin(new VkCommandBufferBeginInfo { Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit });
 				for (int eye = 0; eye < destinations.Length; ++eye)
-					RecordEyeBlit(recordedEyes[eye]!.Value.Color, destinations[eye], eyeSourceRectangles[eye], eyeRenderTargetSizes[eye]);
+					RecordEyeTransfer(recordedEyes[eye]!.Value.Color, destinations[eye], eyeSourceRectangles[eye], eyeRenderTargetSizes[eye]);
 				copyCommandBuffer.End();
 
 				VkCommandBuffer command = copyCommandBuffer.Handle;
@@ -328,7 +415,7 @@ namespace KSA.XR
 			}
 		}
 
-		private unsafe void RecordEyeBlit(RenderImage source, VkImage destination, (int2 Min, int2 Max) rect, int2 size)
+		private unsafe void RecordEyeTransfer(RenderImage source, VkImage destination, (int2 Min, int2 Max) rect, int2 size)
 		{
 			var state = source.GetState(0);
 			var color = ImageBarrierInfo.Presets.ColorAttachmentReadWrite;
@@ -338,8 +425,10 @@ namespace KSA.XR
 			// restore the exact layout the game's RenderImage tracker expects.
 			var sourceReady = new ImageBarrierInfo(state.Layout, VkAccessFlags2.MemoryReadBit | VkAccessFlags2.MemoryWriteBit, VkPipelineStageFlags2.AllCommandsBit);
 			Span<VkImageMemoryBarrier2> barriers = stackalloc VkImageMemoryBarrier2[2];
+			var transferImage = eyeCompositeTransferImage;
+			var blitDestination = transferImage?.Image ?? destination;
 			barriers[0] = MakeCopyBarrier(source.Image, sourceReady, transferSrc);
-			barriers[1] = MakeCopyBarrier(destination, color, transferDst);
+			barriers[1] = MakeCopyBarrier(blitDestination, transferImage?.GetState(0) ?? color, transferDst);
 			CommandBufferEx.PipelineBarrier2(copyCommandBuffer, default, default, barriers);
 
 			var blit = new VkImageBlit();
@@ -355,8 +444,27 @@ namespace KSA.XR
 			blit.DstOffsets[1].X = size.X;
 			blit.DstOffsets[1].Y = size.Y;
 			blit.DstOffsets[1].Z = 1;
-			copyCommandBuffer.BlitImage(source.Image, transferSrc.Layout, destination, transferDst.Layout,
+			copyCommandBuffer.BlitImage(source.Image, transferSrc.Layout, blitDestination, transferDst.Layout,
 				new ReadOnlySpan<VkImageBlit>(&blit, 1), eyeBlitFilter);
+
+			if (transferImage != null)
+			{
+				barriers[0] = MakeCopyBarrier(transferImage.Image, transferDst, transferSrc);
+				barriers[1] = MakeCopyBarrier(destination, color, transferDst);
+				CommandBufferEx.PipelineBarrier2(copyCommandBuffer, default, default, barriers);
+
+				// Blit through matching UNORM channels and copy their bits into sRGB.
+				// The composite shader has already applied the display curve.
+				var copy = new VkImageCopy
+				{
+					SrcSubresource = blit.DstSubresource,
+					DstSubresource = blit.DstSubresource,
+					Extent = new VkExtent3D(size.X, size.Y, 1)
+				};
+				copyCommandBuffer.CopyImage(transferImage.Image, transferSrc.Layout, destination, transferDst.Layout,
+					new ReadOnlySpan<VkImageCopy>(&copy, 1));
+				transferImage.OverwriteState(transferSrc, 0);
+			}
 
 			barriers[0] = MakeCopyBarrier(source.Image, transferSrc, state);
 			barriers[1] = MakeCopyBarrier(destination, transferDst, color);

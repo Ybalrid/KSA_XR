@@ -6,7 +6,7 @@ KSA-XR is an experimental OpenXR mod for Kitten Space Agency (KSA), loaded throu
 
 Treat this project as reverse-engineering work against a moving, undocumented game API. Rendering changes are especially fragile. Prefer small, well-targeted Harmony patches and explicit Vulkan operations over broad attempts to replace the game's renderer.
 
-The offscreen stereo path uses two KSA secondary viewports to record the eyes during the same game frame as the desktop. Each eye has its own camera, shader slot, and swapchain-sized targets. The mod copies each resolved color image into an OpenXR-owned image after the game submits.
+The offscreen stereo path uses two KSA secondary viewports to record the eyes during the same game frame as the desktop. Each eye has its own camera, shader slot, and swapchain-sized targets. The mod copies each eye's selected color image into an OpenXR-owned image after the game submits.
 
 ## Collaboration rules
 
@@ -94,7 +94,7 @@ StarMapAfterOnFrame
 
 ## Known game rendering shape
 
-The game resolves scene color offscreen and composites the main view into the acquired window image. Secondary views resolve and composite to their own game-owned targets. The XR path takes the resolved secondary color before the final composite.
+The game resolves scene color offscreen and composites the main view into the acquired window image. Secondary views resolve and composite to their own game-owned targets. XR prefers the secondary final composite when the runtime and device support the sRGB transfer, with resolved scene color as a fallback.
 
 Current assembly inspection has shown `Program.RenderGame` coordinating simulation-dependent render preparation, shadow passes, planet mesh/clutter updates, atmosphere LUT transitions, the main viewport, post-processing, fullscreen composition, and UI. The main scene includes stars, the sun, distant/static celestial bodies, planetary terrain, vessels and other meshes, rings/transparencies, atmosphere/cloud work, and ocean work. Do not treat this list as one monolithic render pass or assume all atmosphere rendering is compute-based: the atmosphere system mixes compute-generated/intermediate data with graphics rendering, and the exact split must be checked in the current assemblies.
 
@@ -104,7 +104,7 @@ Current assembly inspection has shown `Program.RenderGame` coordinating simulati
 
 1. Claim two secondary views through `ViewportRegistry` on session creation. Their resize requests use the actual per-eye swapchain extents. KSA applies the requests through its native viewport rebuild path, including when the views are hidden.
 2. In the `Program.OnPreRender` prefix, wait and begin the XR frame after the normal desktop camera and UI update. Once both targets are ready, locate poses for one display time, set up both cameras, and show the leased views.
-3. KSA prepares and records both secondary views and the normal desktop view. When current Sun shadow data is available, the mod defers only the eye calls to the end of `RenderGame` in the same command buffer. The `RenderViewport` postfix records each eye's resolved image handle and generation. The `TrySubmitFrame` postfix tracks successful submission for that renderer and game frame.
+3. KSA prepares and records both secondary views and the normal desktop view. When current Sun shadow data is available, the mod defers only the eye calls to the end of `RenderGame` in the same command buffer. The `RenderViewport` postfix records each eye's selected color image handle and generation. The `TrySubmitFrame` postfix tracks successful submission for that renderer and game frame.
 4. In the StarMap after-frame callback, confirm both outputs still match the submitted frame, then acquire, wait, blit, release, and end the XR frame. Hide both views and clear the tracking for the next frame. A skipped render or failed validation ends with zero layers. The `Program.OnFrame` finalizer handles exceptional exits.
 
 KSA owns the eye render targets and their resize lifecycle. Check ownership, actual extent, image identity, and generation before recording a copy. The leases consume two of four secondary camera slots. Releasing them makes those slots available again and requests their previous target sizes.
@@ -121,7 +121,7 @@ Removing a headset may legitimately cause `XR_SESSION_STATE_STOPPING`: OpenXR pe
 
 - Poll events on the game thread before render preparation, with the after-frame callback covering frames that skip preparation. Process state transitions in order and filter events by session handle. A separate poll thread can race frame submission or collapse STOPPING/READY transitions.
 - Explicit Start creates the session and allocates/attaches its resources once. `READY` calls `xrBeginSession`; a later `READY` after a pause begins the **same handle** again. Keep resource ownership separate from the running flag in the UI.
-- `STOPPING` drains any native FB model load before calling `xrEndSession`, then stops XR frame/input calls. Retain the viewport leases, swapchains, Vulkan copy pool/buffer/fence, action spaces, controller records, completed pending GLB task, RAM GLBs, and GPU mesh/material/texture assets.
+- `STOPPING` drains any native FB model load before calling `xrEndSession`, then stops XR frame/input calls. Retain the viewport leases, swapchains, Vulkan copy pool/buffer/fence and composite transfer image, action spaces, controller records, completed pending GLB task, RAM GLBs, and GPU mesh/material/texture assets.
 - Clear eye recording state and hide the views and stale controller poses. Resume starts with a fresh stereo pair. Refresh model associations and properties after focus returns and actions synchronize. Unchanged models reuse their records and assets.
 - When `xrWaitFrame` reports `shouldRender == false`, still begin/end the XR frame with zero layers and keep the game rendering normal desktop frames. A tracking failure before eye-image acquisition must close the begun frame and reset its bookkeeping. `XR_FRAME_DISCARDED` is an accepted success result from `xrBeginFrame`.
 - Only explicit End, terminal `EXITING`/`LOSS_PENDING`, or failed initial resource setup destroy session resources. Direct destruction is allowed in any session state once callers/workers are drained. Do not call `xrEndSession` from FOCUSED during explicit destruction: that call requires STOPPING.
@@ -173,7 +173,7 @@ Both captured assets have two meshes, one seven-joint skin, and joint/weight ver
 - Current copies are intentionally synchronous: reset fence, record one-time commands, submit to the shared graphics queue, and wait for the fence. Optimize only after correctness is retained.
 - OpenXR swapchain images may be touched only after successful `xrAcquireSwapchainImage` and `xrWaitSwapchainImage`, and all GPU use must complete before `xrReleaseSwapchainImage`.
 - Every image operation must use the actual current layout, correct access masks and pipeline stages, correct queue family ownership, and image usage flags that permit transfer.
-- The OpenXR eye swapchains have color-attachment and transfer-destination usage. Copy from each leased viewport's resolved `OffscreenTarget.ColorImage` on KSA's graphics queue after its submission. Restore KSA's tracked layout and the XR image's color attachment layout before release.
+- The OpenXR eye swapchains have color-attachment and transfer-destination usage. Copy on KSA's graphics queue after its submission. The secondary `MainTarget.ColorImage` contains display-encoded SDR values in a float format. Blit via a shared UNORM image with matching channel order and copy the bytes into sRGB to avoid a second encoding. Use the resolved `OffscreenTarget.ColorImage` when the composite transfer is unavailable. Restore KSA's tracked layout and the XR image's color attachment layout before release.
 - Never invoke a game render pass using an arbitrary command buffer. Render passes, framebuffers, command pools, and frame resources must belong to compatible device/queue/render-pass state.
 - Check shared attachments when testing eyes larger than the desktop. Vulkan validation caught `GizmoPass.Run` using an eye-sized render area with window-sized gizmo color and depth attachments. Keep their allocation hooked into the native rebuild and preserve the descriptor update.
 - Session teardown waits for device idle before destroying XR-owned Vulkan resources. KSA handles destruction or reallocation of its secondary viewport targets.

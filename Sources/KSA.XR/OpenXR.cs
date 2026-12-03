@@ -859,13 +859,6 @@ namespace KSA.XR
 				}
 
 				xrViewports.Claim(eyeRenderTargetSizes);
-				eyeSourceFormat = xrViewports.GetViewport(0)!.OffscreenTarget.ColorImage!.Format;
-				if (xrViewports.GetViewport(1)!.OffscreenTarget.ColorImage!.Format != eyeSourceFormat)
-					throw new InvalidOperationException("The two secondary camera color targets have different formats.");
-				var sourceFeatures = renderer.PhysicalDevice.GetFormatProperties(eyeSourceFormat).OptimalTilingFeatures;
-				if ((sourceFeatures & VkFormatFeatureFlags.BlitSrcBit) == 0)
-					throw new InvalidOperationException($"KSA eye format {eyeSourceFormat} does not support blitting.");
-				eyeBlitFilter = (sourceFeatures & VkFormatFeatureFlags.SampledImageFilterLinearBit) != 0 ? VkFilter.Linear : VkFilter.Nearest;
 
 				var sessionCreateInfo = new XrSessionCreateInfo();
 				sessionCreateInfo.type = XrStructureType.XR_TYPE_SESSION_CREATE_INFO;
@@ -933,14 +926,7 @@ namespace KSA.XR
 						compatibleSwapchainVulkanFormat.Add(candidate);
 					}
 
-					// KSA renders noninteger color. Respect the runtime's preference
-					// order among compatible color formats that support a blit destination.
-					const VkFormatFeatureFlags destinationFeatures = VkFormatFeatureFlags.BlitDstBit | VkFormatFeatureFlags.ColorAttachmentBit;
-					var format = compatibleSwapchainVulkanFormat.FirstOrDefault(candidate =>
-						(candidate == eyeSourceFormat || IsEyeSwapchainColorFormat(candidate)) &&
-						(renderer.PhysicalDevice.GetFormatProperties(candidate).OptimalTilingFeatures & destinationFeatures) == destinationFeatures);
-					if (format == VkFormat.Undefined)
-						throw new InvalidOperationException("OpenXR did not offer a compatible color blit format.");
+					var format = ConfigureEyeTransfer(renderer);
 
 					for (int eye = 0; eye < eyeRenderTargetSizes.Length; ++eye)
 					{
@@ -1004,12 +990,6 @@ namespace KSA.XR
 				return false;
 			}
 		}
-
-		private static bool IsEyeSwapchainColorFormat(VkFormat format) => format is
-			VkFormat.R8G8B8A8SRGB or VkFormat.B8G8R8A8SRGB or
-			VkFormat.R8G8B8A8UNorm or VkFormat.B8G8R8A8UNorm or
-			VkFormat.A2R10G10B10UNormPack32 or VkFormat.A2B10G10R10UNormPack32 or
-			VkFormat.R16G16B16A16SFloat;
 
 		private unsafe XrPath xrPath(string str)
 		{
@@ -1193,6 +1173,7 @@ namespace KSA.XR
 			if (vkDevice != null && vkDevice.Handle.VkHandle != 0)
 			{
 				vkDevice.WaitIdle();
+				ClearEyeTransferImage();
 				EngineExhaust.Clear();
 				Ocean.Clear();
 				Rings.Clear();
@@ -1246,9 +1227,10 @@ namespace KSA.XR
 
 		public void Quit()
 		{
-			if (vkDevice != null && (EngineExhaust.HasResources || Ocean.HasResources || Rings.HasResources || SunShadows.HasResources))
+			if (vkDevice != null && (eyeCompositeTransferImage != null || EngineExhaust.HasResources || Ocean.HasResources || Rings.HasResources || SunShadows.HasResources))
 			{
 				vkDevice.WaitIdle();
+				ClearEyeTransferImage();
 				EngineExhaust.Clear();
 				Ocean.Clear();
 				Rings.Clear();
