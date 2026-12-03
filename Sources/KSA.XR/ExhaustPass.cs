@@ -222,7 +222,7 @@ namespace KSA.XR
 
 	internal static class ExhaustPassPatches
 	{
-		internal static void Install()
+		internal static bool Install()
 		{
 			// A game update can disable the exhaust integration independently
 			// of the patches that provide the underlying stereo frame.
@@ -239,11 +239,13 @@ namespace KSA.XR
 				Patch(exhaust, nameof(VolumetricExhaustRenderer.Dispose), [], prefix: nameof(Release));
 				Patch(exhaust, nameof(VolumetricExhaustRenderer.RebuildFrameResources),
 					[typeof(RenderTarget), typeof(RenderTarget), typeof(RenderTarget), typeof(RenderTarget)], prefix: nameof(Release));
+				return true;
 			}
 			catch (Exception error)
 			{
 				harmony.UnpatchAll(harmony.Id);
 				Logger.error($"XR exhaust patches could not be installed. {error}");
+				return false;
 			}
 
 			void Patch(Type type, string name, Type[] parameters, string? prefix = null, string? postfix = null, string? transpiler = null)

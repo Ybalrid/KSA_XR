@@ -264,7 +264,7 @@ namespace KSA.XR
 	{
 		private static Action<Program, CommandBuffer, IViewport, int> renderViewport = null!;
 
-		internal static void Install()
+		internal static bool Install()
 		{
 			var harmony = new Harmony("KSA_XR.sun-shadows");
 			try
@@ -280,11 +280,13 @@ namespace KSA.XR
 					postfix: Hook(nameof(CaptureCascades)));
 				harmony.Patch(Target(typeof(Program), "RenderGame", [typeof(AcquiredFrame), typeof(double)]),
 					transpiler: Hook(nameof(DeferEyeViews)));
+				return true;
 			}
 			catch (Exception error)
 			{
 				harmony.UnpatchAll(harmony.Id);
 				Logger.error($"XR Sun shadow patches could not be installed. {error}");
+				return false;
 			}
 		}
 

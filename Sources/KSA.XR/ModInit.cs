@@ -1,6 +1,5 @@
 ﻿using HarmonyLib;
 using StarMap.API;
-using System.Reflection;
 
 namespace KSA.XR
 {
@@ -23,11 +22,7 @@ namespace KSA.XR
 			try
 			{
 				//It is very important to install the patches to KSA before we initialize anything else.
-				harmony.PatchAll(Assembly.GetExecutingAssembly());
-				ExhaustPassPatches.Install();
-				OceanPassPatches.Install();
-				RingPassPatches.Install();
-				SunShadowPassPatches.Install();
+				InstallPatches();
 				Logger.message("Harmony patches have been installed.");
 				openxr = new OpenXR();
 				ui = new DebugUI();
@@ -36,6 +31,18 @@ namespace KSA.XR
 			{
 				Logger.error(e.ToString());
 			}
+		}
+
+		internal static (string Name, bool Installed)[] InstallPatches()
+		{
+			harmony.PatchAll(typeof(ModInit).Assembly);
+			return
+			[
+				("Engine exhaust", ExhaustPassPatches.Install()),
+				("Ocean", OceanPassPatches.Install()),
+				("Planetary rings", RingPassPatches.Install()),
+				("Sun shadows", SunShadowPassPatches.Install())
+			];
 		}
 
 		[StarMapAfterGui]

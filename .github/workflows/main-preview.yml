@@ -127,6 +127,14 @@ jobs:
           dotnet build KSA_XR.csproj -c Release -p:Platform=x64 "-p:KSADir=$assemblies/"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Check Harmony patch compatibility
+        if: steps.preview.outputs.current == 'false'
+        working-directory: mod
+        run: |
+          $assemblies = Join-Path $env:GITHUB_WORKSPACE 'ksa-assemblies'
+          dotnet run --file .github/scripts/CheckHarmony.cs -- bin/x64/Release/net10.0-windows $assemblies
+          exit $LASTEXITCODE
+
       - name: Package the mod
         if: steps.preview.outputs.current == 'false'
         working-directory: mod

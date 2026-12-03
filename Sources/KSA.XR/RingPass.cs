@@ -199,7 +199,7 @@ namespace KSA.XR
 				AccessTools.FieldRefAccess<PlanetTransparenciesRenderer, List<RingBody>>("_planetsWithTransparencies");
 		}
 
-		internal static void Install()
+		internal static bool Install()
 		{
 			var harmony = new Harmony("KSA_XR.rings");
 			try
@@ -217,11 +217,13 @@ namespace KSA.XR
 				Patch(typeof(PlanetTransparenciesRenderer), "RenderTransparencies",
 					[typeof(CommandBuffer), typeof(IViewport), typeof(int), typeof(int), typeof(Celestial), typeof(bool)],
 					transpiler: nameof(SelectRingsForView));
+				return true;
 			}
 			catch (Exception error)
 			{
 				harmony.UnpatchAll(harmony.Id);
 				Logger.error($"XR planetary ring patches could not be installed. {error}");
+				return false;
 			}
 
 			void Patch(Type type, string name, Type[] parameters, string? prefix = null, string? postfix = null, string? transpiler = null)

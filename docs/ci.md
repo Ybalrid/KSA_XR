@@ -8,6 +8,16 @@ GitHub Actions builds Windows x64 Release with .NET 10. The ZIP has one top-leve
 
 The [rolling prerelease](https://github.com/Ybalrid/KSA_XR/releases/tag/main-preview) is marked as an untested preview. When either commit changes, the workflow uploads the new ZIP to a draft, refreshes the annotated tag, then replaces the previous release at the same URL with a fresh publication date. A retry can reuse the staged ZIP if publication fails. The Actions copy of the ZIP expires after three days. [GitHub release settings](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
 
+## Harmony compatibility check
+
+Before packaging, the workflow loads the Release mod DLL alongside the same KSA assemblies used to compile it and runs the mod's patch installer. Required patch failures stop the build before publishing. The Actions summary reports each optional renderer patch group, and its installation errors appear in the run log. The check stops after patch installation. Live rendering and headset behavior require an in-game test.
+
+To run it locally after a Release x64 build, pass the mod output and the KSA assembly directory used for that build.
+
+```powershell
+dotnet run --file .github/scripts/CheckHarmony.cs -- bin/x64/Release/net10.0-windows 'C:\Program Files\Kitten Space Agency'
+```
+
 ## Set up the assembly checkout
 
 1. Generate a dedicated key in PowerShell. Press Enter twice at the passphrase prompts so the runner can use the key unattended.

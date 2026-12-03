@@ -187,7 +187,7 @@ namespace KSA.XR
 
 	internal static class OceanPassPatches
 	{
-		internal static void Install()
+		internal static bool Install()
 		{
 			var harmony = new Harmony("KSA_XR.ocean");
 			try
@@ -208,11 +208,13 @@ namespace KSA.XR
 				Patch(ocean, nameof(OceanRenderer.RebuildFrameResources), [], prefix: nameof(Release));
 				Patch(typeof(Program), "OnPreRender", [typeof(double)], postfix: nameof(Prepare));
 				Patch(typeof(Program), "RenderViewport", [typeof(CommandBuffer), typeof(IViewport), typeof(int)], transpiler: nameof(InsertOcean));
+				return true;
 			}
 			catch (Exception error)
 			{
 				harmony.UnpatchAll(harmony.Id);
 				Logger.error($"XR ocean patches could not be installed. {error}");
+				return false;
 			}
 
 			void Patch(Type type, string name, Type[] parameters, string? prefix = null, string? postfix = null, string? transpiler = null)
