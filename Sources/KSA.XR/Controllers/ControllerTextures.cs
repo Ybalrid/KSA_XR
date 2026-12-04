@@ -5,7 +5,7 @@ using RenderCore;
 using RenderCore.Gltf;
 using System.Text.Json;
 
-namespace KSA.XR
+namespace KSA_XR.Controllers
 {
 	internal sealed class ControllerTextures(GltfLoader loader) : IDisposable
 	{

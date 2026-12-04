@@ -1,11 +1,12 @@
 using Brutal.GltfApi;
 using Brutal.Numerics;
 using Brutal.Render.Mesh;
+using KSA;
 using RenderCore;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 
-namespace KSA.XR
+namespace KSA_XR.Controllers
 {
 	internal static class ControllerSkinning
 	{

@@ -1,10 +1,11 @@
 using Brutal;
 using Brutal.GltfApi;
 using HarmonyLib;
+using KSA.XR;
 using RenderCore.Gltf;
 using System.Reflection;
 
-namespace KSA.XR
+namespace KSA_XR.Controllers
 {
 	[HarmonyPatch]
 	internal static class GltfLoaderPatches

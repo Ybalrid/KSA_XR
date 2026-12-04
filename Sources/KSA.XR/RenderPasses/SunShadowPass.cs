@@ -7,6 +7,7 @@ using Brutal.Numerics;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using HarmonyLib;
+using KSA;
 using KSA.Rendering;
 using KSA.Rendering.Lighting;
 using RenderCore;
@@ -15,8 +16,10 @@ using CascadeData = KSA.Rendering.Lighting.CascadedShadowMap.CascadeUboData;
 using SunMap = KSA.Rendering.Lighting.SunShadowTechnique.SunShadowMap;
 using TerrainData = KSA.Rendering.Lighting.SunShadowTechnique.RenderShadowData;
 
-namespace KSA.XR
+namespace KSA_XR.RenderPasses
 {
+	using KSA.XR;
+
 	internal sealed class SunShadowPass
 	{
 		internal static class NativeFields

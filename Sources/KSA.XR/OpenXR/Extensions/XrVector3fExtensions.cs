@@ -1,7 +1,7 @@
 ﻿using Evergine.Bindings.OpenXR;
 using System.Diagnostics.CodeAnalysis;
 
-namespace KSA.XR
+namespace KSA_XR.OpenXR.Extensions
 {
 	public static class XrVector3fExtensions
 	{

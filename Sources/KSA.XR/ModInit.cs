@@ -1,5 +1,6 @@
 ﻿using HarmonyLib;
 using StarMap.API;
+using KSA_XR.RenderPasses;
 
 namespace KSA.XR
 {

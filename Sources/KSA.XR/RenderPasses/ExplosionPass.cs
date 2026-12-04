@@ -4,14 +4,17 @@ using System.Runtime.CompilerServices;
 using Brutal;
 using Brutal.VulkanApi;
 using HarmonyLib;
+using KSA;
 using KSA.Atmosphere.Rendering;
 using KSA.Rendering;
 using RenderCore;
 using Renderer = Core.Renderer;
 using UpscalingContext = KSA.Atmosphere.Rendering.CloudRenderer.VolumetricTrailUpscalingContext;
 
-namespace KSA.XR
+namespace KSA_XR.RenderPasses
 {
+	using KSA.XR;
+
 	internal sealed class ExplosionPass
 	{
 		internal static class NativeFields

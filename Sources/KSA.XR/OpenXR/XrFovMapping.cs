@@ -1,7 +1,7 @@
 using Brutal.Numerics;
 using Evergine.Bindings.OpenXR;
 
-namespace KSA.XR
+namespace KSA_XR.OpenXR
 {
 	internal static class XrFovMapping
 	{

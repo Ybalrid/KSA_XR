@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using HarmonyLib;
+using KSA;
 using KSA.Rendering;
 using KSA.Rendering.Rings.Rendering;
 using KSA.Rendering.Rings.Rendering.ShaderStructs;
@@ -11,8 +12,10 @@ using RenderCore;
 using RingBody = KSA.PlanetTransparenciesRenderer.PlanetWithTransparencyInstance;
 using Renderer = Core.Renderer;
 
-namespace KSA.XR
+namespace KSA_XR.RenderPasses
 {
+	using KSA.XR;
+
 	internal sealed class RingPass
 	{
 		internal sealed class EyeRenderer(Renderer renderer, RenderTarget target, RenderTarget transparency, RenderTarget transmittance)

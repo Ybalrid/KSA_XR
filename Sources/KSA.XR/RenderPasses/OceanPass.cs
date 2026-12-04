@@ -3,6 +3,7 @@ using System.Reflection.Emit;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using HarmonyLib;
+using KSA;
 using KSA.Atmosphere.Rendering;
 using KSA.Rendering;
 using KSA.Rendering.Lighting;
@@ -10,8 +11,10 @@ using KSA.Rendering.Water.Rendering;
 using RenderCore;
 using Renderer = Core.Renderer;
 
-namespace KSA.XR
+namespace KSA_XR.RenderPasses
 {
+	using KSA.XR;
+
 	internal sealed class OceanPass
 	{
 		internal sealed class WaveFrame
