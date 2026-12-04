@@ -106,7 +106,7 @@ The headset goes blank in vehicle build mode. With `Program.EditorFlag` set, `Pr
 
 ## Map mode
 
-The original stereo path anchored the headset to `BaseCamera` even when the desktop entered map mode. `XrViewports.PrepareCameras` now uses `GameViewport.GetCamera()` on the main viewport each frame. It selects `MapCamera` in `CameraMode.Map` and `BaseCamera` in the other modes. The flight viewport loop draws both eyes using their tracked transforms and XR projections around the active anchor. KSA's `SetCameraMode` also switches controllers and can clear held vehicle input, so the anchor is selected through the getter. [XR camera preparation](../Sources/KSA.XR/OpenXR/XrViewports.cs#L98)
+The original stereo path anchored the headset to `BaseCamera` even when the desktop entered map mode. `XrViewports.PrepareCameras` now uses `GameViewport.GetCamera()` on the main viewport each frame. It selects `MapCamera` in `CameraMode.Map` and `BaseCamera` in the other modes. The flight viewport loop draws both eyes using their tracked transforms and XR projections around the active anchor. KSA's `SetCameraMode` also switches controllers and can clear held vehicle input, so the anchor is selected through the getter. [XR camera preparation](../Sources/KSA.XR/OpenXR/XrViewports.cs#L95)
 
 The headless probe verified both eye poses and the controller anchor rotation on entry to map mode and return to orbit mode. The map switch also worked in the headset.
 
@@ -116,7 +116,7 @@ The reported missing opaque cockpit meshes trace back to instance preparation in
 
 `PartTreeRenderData.Compose` checks this predicate before adding interior models to the per-view instance batches. Both `RenderViewport` and `RenderGame` call `PartModelRenderer.ColorData.WriteCommands` to draw those batches. The stock medium capsule shell, interior hatches, and cockpit props are marked `Internal` and `RayTracing=Enabled` in `CoreIVASpaceAAssets.xml` and `CoreIVAPropAAssets.xml`. These models have the native raster path when the viewport has no `UseRaytracing` flag. The capsule also has a `ShadowProxy` model, which the raster path skips.
 
-XR sets each eye's `InsideVehicle` bit from `anchorViewport.RendersInterior()` during camera preparation. The headless probe confirmed both eyes request interiors on entry to IVA and clear the bit on exit. The cockpit draw still needs a headset check. [Eye camera preparation](../Sources/KSA.XR/OpenXR/XrViewports.cs#L108)
+XR sets each eye's `InsideVehicle` bit from `anchorViewport.RendersInterior()` during camera preparation. The headless probe confirmed both eyes request interiors on entry to IVA and clear the bit on exit. The cockpit draw still needs a headset check. [Eye camera preparation](../Sources/KSA.XR/OpenXR/XrViewports.cs#L105)
 
 Glass is separate. `RenderGame` calls `PartModelGlass.Shared.WriteCommandsColor` in translucency after the main transparency resolve. `RenderViewport` omits this call. The native glass method uses per-viewport instance data and attachments and binds lighting through the main lighting entry point. Drawing glass in XR also requires checking those bindings and the color/depth attachment and resolve sequence with MSAA enabled and disabled.
 

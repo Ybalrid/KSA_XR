@@ -23,21 +23,21 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
 ## Repository map
 
 - `Sources/KSA.XR/ModInit.cs`: StarMap entry points, Harmony installation, UI pulse, and the call to `OpenXR.OnFrame` after the game's frame.
-- `Sources/KSA.XR/OpenXR/` contains the XR runtime integration and stereo frame handling. The `OpenXR` partial declarations share the `KSA.XR` namespace. The viewport, FOV, and Vulkan helpers use `KSA_XR.OpenXR`.
+- `Sources/KSA.XR/OpenXR/` contains the XR runtime integration and stereo frame handling. The `OpenXR` partial declarations share the `KSA.XR` namespace. The viewport, FOV, and Vulkan helpers use `KSA.XR.Runtime`.
   - `OpenXR.cs` manages the instance, runtime events, session and swapchain allocation, and view location.
   - `SessionLifecycle.cs` handles READY and STOPPING, stereo-frame reset on pause and resume, and the session state exposed to the debug UI.
   - `StereoFrames.cs` prepares and completes stereo frames, tracks eye outputs, and copies them into the OpenXR swapchain images.
   - `XrViewports.cs` manages secondary viewport leases, eye camera setup, and Harmony frame hooks.
   - `XrFovMapping.cs` computes symmetric render frusta and crop rectangles for fixed-FOV runtimes.
   - `VulkanInitPatches.cs` injects the required Vulkan extensions and captures the game's device and graphics queue bindings.
-  - `Extensions/` holds the vector and quaternion formatting helpers in `KSA_XR.OpenXR.Extensions`.
-- `Sources/KSA.XR/Controllers/` contains the controller model backends, asset import, and scene rendering. The import and scene types use `KSA_XR.Controllers`.
+  - `Extensions/` holds the vector and quaternion formatting helpers in `KSA.XR.Runtime.Extensions`.
+- `Sources/KSA.XR/Controllers/` contains the controller model backends, asset import, and scene rendering. The import and scene types use `KSA.XR.Controllers`.
   - `ControllerModels.cs` manages shared controller scene state and the RAM asset cache. `ExtControllerModels.cs` and `FbControllerModels.cs` implement the runtime backends as partials of `OpenXR`.
   - `FallbackControllerModels.cs` provides per-hand fallback models using the embedded GLBs from `Assets/GenericXRMotionController` and the existing grip poses.
   - `GltfLoaderPatches.cs` routes cached controller GLBs through the native loader and handles interleaved accessors.
   - `XrControllerScene.cs` imports meshes and materials and submits the controller scene. `ControllerTextures.cs` loads embedded Basis/KTX2 textures alongside the game's PNG/JPEG loader.
   - `ControllerSkinning.cs` imports rigid skin parts into joint bind space and retains joint associations for later animation.
-- `Sources/KSA.XR/RenderPasses/` contains XR integrations for KSA's render passes in `KSA_XR.RenderPasses`.
+- `Sources/KSA.XR/RenderPasses/` contains XR integrations for KSA's render passes in `KSA.XR.RenderPasses`.
   - `ExhaustPass.cs` reuses KSA's prepared nozzle plumes and records the native exhaust effect with per-eye resources. [Engine exhaust](docs/render-path-differences.md#engine-exhaust)
   - `ExplosionPass.cs` feeds KSA's simulated fireballs and smoke to the native cloud pass with independent per-eye volume uploads and motion history. [Explosion volumes](docs/render-path-differences.md#explosion-volumes)
   - `GizmoPassPatches.cs` sizes KSA's shared gizmo color and depth attachments for every registered gizmo view. [Gizmo attachments](docs/offscreen-stereo.md#eye-resolution)

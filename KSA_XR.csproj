@@ -2,7 +2,7 @@
 
 	<PropertyGroup>
 		<TargetFramework>net10.0-windows</TargetFramework>
-		<RootNamespace>KSA_XR</RootNamespace>
+		<RootNamespace>KSA.XR</RootNamespace>
 		<AssemblyName>KSA_XR</AssemblyName>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>

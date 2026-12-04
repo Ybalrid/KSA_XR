@@ -4,16 +4,13 @@ using Brutal.Numerics;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using HarmonyLib;
-using KSA;
 using KSA.Rendering;
 using KSA.Rendering.Lighting;
 using RenderCore;
 using Renderer = Core.Renderer;
 
-namespace KSA_XR.RenderPasses
+namespace KSA.XR.RenderPasses
 {
-	using KSA.XR;
-
 	internal sealed class ExhaustPass
 	{
 		// Native creation reads _mainImageTarget before the derived constructor runs.

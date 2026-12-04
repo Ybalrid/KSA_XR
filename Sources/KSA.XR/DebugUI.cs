@@ -1,7 +1,7 @@
 ﻿using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using HarmonyLib;
-using KSA_XR.OpenXR.Extensions;
+using KSA.XR.Runtime.Extensions;
 
 namespace KSA.XR
 {

@@ -4,15 +4,12 @@ using Brutal.Numerics;
 using Brutal.Render.Mesh;
 using Evergine.Bindings.OpenXR;
 using HarmonyLib;
-using KSA;
 using RenderCore;
 using RenderCore.Gltf;
 using RenderCore.Systems;
 
-namespace KSA_XR.Controllers
+namespace KSA.XR.Controllers
 {
-	using KSA.XR;
-
 	internal sealed class XrControllerScene
 	{
 		private sealed record Primitive(GlobalMeshBucketHandle Bucket, GlobalMeshBucketHandle? MirroredBucket, int Material, int JointNode);

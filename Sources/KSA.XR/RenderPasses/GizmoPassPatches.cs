@@ -2,9 +2,8 @@ using System.Reflection;
 using Brutal.Logging;
 using Brutal.VulkanApi;
 using HarmonyLib;
-using KSA;
 
-namespace KSA_XR.RenderPasses
+namespace KSA.XR.RenderPasses
 {
 	[HarmonyPatch]
 	internal static class GizmoPassResizePatch

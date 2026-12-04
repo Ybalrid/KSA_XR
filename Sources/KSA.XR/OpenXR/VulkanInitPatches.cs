@@ -2,12 +2,10 @@ using HarmonyLib;
 using Brutal.VulkanApi.Abstractions;
 using Evergine.Bindings.OpenXR;
 
-namespace KSA_XR
+namespace KSA.XR
 {
-	namespace OpenXR
+	namespace Runtime
 	{
-		using KSA.XR;
-
 		[HarmonyPatch(typeof(VulkanHelpers))]
 		[HarmonyPatch(nameof(VulkanHelpers.AddSurfaceExtensions))]
 		internal static class VulkanInstanceExtensionPatch

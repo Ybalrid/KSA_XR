@@ -3,14 +3,11 @@ using Brutal.Numerics;
 using Brutal.VulkanApi;
 using Evergine.Bindings.OpenXR;
 using HarmonyLib;
-using KSA;
 using KSA.Rendering;
 using RenderCore;
 
-namespace KSA_XR.OpenXR
+namespace KSA.XR.Runtime
 {
-	using KSA.XR;
-
 	internal sealed class XrViewports
 	{
 		private sealed class EyeLease : IViewportOwner
