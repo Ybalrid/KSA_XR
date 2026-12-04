@@ -78,3 +78,8 @@ For ease of development, this repository has a few convenience things:
 
 The Main preview workflow builds Windows x64 Release archives for specific KSA builds. [CI and deploy key setup](docs/ci.md)
 
+## Legal
+
+This mode is licensed under the [MIT license](LICENSE.md). The mod uses the OpenXR API, which is a Khronos Group standard.
+
+*OpenXR™ is a trademark owned by The Khronos Group Inc. and is registered as a trademark in China, the European Union, Japan and the United Kingdom.*
