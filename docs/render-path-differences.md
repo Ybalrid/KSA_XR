@@ -10,7 +10,8 @@ Both paths draw planetary terrain and ground clutter, vessels, the star field, a
 | --- | --- |
 | Ocean waves, surface and refraction, underwater composite | **Surface verified in the headset offshore and at the shoreline.** Each eye uses its own scene copies and culling data. Both eyes share the wave calculation. Underwater composition is a separate post-resolve pass. [Ocean](#ocean) |
 | Nozzle plume and heat shimmer | **Plume verified in the headset.** The plumes stayed aligned to the nozzles, and the burn ran without reported errors or crashes. Each eye uses a native exhaust renderer with its own buffers and attachments. [Engine exhaust](#engine-exhaust) |
-| Volumetric smoke trails and explosion volumes | **High.** `CloudRenderer` gates these on `ViewportResources.IsMain`. `VolumetricTrailRenderer.RenderWithUpscaling` also limits the renderer to one draw per resource frame, after preparation in `PrepareAndRenderShadowCascades`. Stereo needs view-specific raymarching and history in addition to shared emitter data. |
+| Volumetric fireballs and explosion smoke | **Visible in the headset during gameplay.** Each eye uses its own depth, volume upload, and upscaling history. [Explosion volumes](#explosion-volumes) |
+| Volumetric engine smoke trails | **High.** The same native renderer handles these trails. XR would need to supply the plume segment data for each eye and account for the trail shadow cascades. |
 | Opaque and translucent particles | **Moderate.** Both `ParticleSystem.WriteCommandsColor*` methods take a viewport. The native GPU update includes screen-space collision against desktop scene depth. Stereo draws would need to follow that update and account for its depth input. |
 | Planetary rings | **Saturn's rings matched the desktop view in the headset.** The native far-side and near-side draws composite around the atmosphere. Nearby rocks need a separate culling buffer change. [Planetary rings](#planetary-rings) |
 | Dedicated close-up Sun mesh | **Small to moderate.** The native draw accepts a mesh view. It takes its distance check from `MainViewport`, and the transform is populated only for that viewport. The near Sun mesh needs a transform in each eye's camera-relative coordinates. |
@@ -42,6 +43,18 @@ The draw runs in `RenderViewport` after the opaque rendering scope and atmospher
 The effect keeps resources across headset pauses. It replaces stale bindings when KSA changes an eye image generation and releases GPU resources after an idle wait on a native renderer rebuild, system swap, or XR teardown. The Harmony patches install as an optional group with expected call counts and an insertion-point check.
 
 Exhaust light is submitted separately by `Vehicle.UpdateExhaustLights`. `Program.UpdateRenderingResources` writes forward lights for each visible viewport, so nearby surfaces can still pick up exhaust or explosion light in XR.
+
+## Explosion volumes
+
+KSA simulates the fireballs and their lingering smoke in `ExplosionVolumeManager`. Once `Program.OnPreRender` has advanced the desktop volumes, XR copies the live volumes for each eye camera's nearby body. The copies share the simulated shape and keep independent motion history because KSA's GPU upload advances that history on each volume. KSA still advances the simulation once per frame and handles scene lighting for each view.
+
+A pair of native `VolumetricTrailRenderer` instances is allocated on the first stereo frame with active explosion volumes and the Explosions setting enabled. Each eye binds its resolved depth and owns the renderer's native volume uploads, voxel grid buffers, noise and cache images, pipelines, and cascade allocations. The eyes leave plume shadow rendering inactive. The existing per-viewport cloud history and shared low-resolution cloud images handle raymarch output and composition, with KSA's barriers between draws. This adds no full-resolution eye attachments.
+
+The hooks route the cloud pass to the matching eye renderer after that eye's opaque depth transition. KSA blends the explosion with clouds when available and uses its standalone volumetric path for airless bodies or when atmosphere is disabled. GPU sparks and debris use the separate particle pass. [Explosion pass and hooks](../Sources/KSA.XR/ExplosionPass.cs)
+
+The renderers survive headset pauses. The mod checks eye depth and cloud target generations before reuse, replaces stale bindings after GPU idle, and releases the resources on a native trail renderer rebuild or disposal and on XR teardown. The optional Harmony group checks the call sites, including the resolved depth transition before the viewport draw.
+
+The headless check on KSA 2026.11.25.5949 verified Harmony installation alongside the existing renderer hooks, separate motion history for both eyes, and removal of expired volumes from the eye stores. An explosion triggered during normal gameplay rendered in the headset. Targeted checks for depth occlusion, smoke during head motion, and desktop output through a resize are still pending.
 
 ## Ocean
 

@@ -41,6 +41,7 @@ namespace KSA.XR
 				("Engine exhaust", ExhaustPassPatches.Install()),
 				("Ocean", OceanPassPatches.Install()),
 				("Planetary rings", RingPassPatches.Install()),
+				("Explosion volumes", ExplosionPassPatches.Install()),
 				("Sun shadows", SunShadowPassPatches.Install())
 			];
 		}
