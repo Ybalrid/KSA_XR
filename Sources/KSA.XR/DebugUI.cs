@@ -134,9 +134,6 @@ namespace KSA.XR
 					ImGui.Text($"OpenXR Runtime {runtimeName}");
 					ImGui.Text($"OpenXR System {systemName}");
 					ImGui.Text($"System's viewconfig type {xr.ViewConfigurationType}");
-#if DEBUG
-					ImGui.Checkbox("Render eye viewports only (diagnostic)", ref xr.RenderEyeViewportsOnly);
-#endif
 
 					if (!XrSessionStarted)
 					{

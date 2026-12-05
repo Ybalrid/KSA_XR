@@ -43,7 +43,7 @@ namespace KSA.XR
 					break;
 
 				case XrSessionState.XR_SESSION_STATE_STOPPING:
-					// Removing a headset may legitimately stop its session. Stop all
+					// Removing a headset may legitimately stop its session. (e.g. Oculus runtime does that) Stop all
 					// model worker calls before xrEndSession, but retain GPU/RAM assets.
 					WaitForFbControllerLoad();
 					ResetSessionFrameState();

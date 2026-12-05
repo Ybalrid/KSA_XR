@@ -31,10 +31,6 @@ namespace KSA.XR
 		private VkFormat eyeSourceFormat;
 		private VkFilter eyeBlitFilter;
 		private RenderImage? eyeCompositeTransferImage;
-#if DEBUG
-		internal bool RenderEyeViewportsOnly;
-		private bool loggedNativeEyeCompletion;
-#endif
 
 		private static readonly HashSet<XrResult> sessionLossAllowedResults = new() { XrResult.XR_SESSION_LOSS_PENDING };
 
@@ -280,19 +276,6 @@ namespace KSA.XR
 
 		private bool TransferRecordedEyes()
 		{
-#if DEBUG
-			if (RenderEyeViewportsOnly)
-			{
-				if (!loggedNativeEyeCompletion)
-				{
-					DefaultCategory.Log.Info($"[KSA_XR] KSA frame {recordingGameFrame}: waiting for native eye rendering to complete.");
-					recordingRenderer!.Graphics.WaitIdle();
-					loggedNativeEyeCompletion = true;
-					DefaultCategory.Log.Info($"[KSA_XR] Completed both KSA eye renders at {eyeRenderTargetSizes[0]} left and {eyeRenderTargetSizes[1]} right in render-only mode.");
-				}
-				return false;
-			}
-#endif
 			try
 			{
 				LogStereoStartup("KSA submitted both eye draws, acquiring XR images");

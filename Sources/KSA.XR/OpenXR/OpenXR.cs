@@ -994,11 +994,6 @@ namespace KSA.XR
 				fbNextPropertiesPoll = 0;
 				stereoTransferFailed = false;
 				loggedFirstStereoFrame = false;
-#if DEBUG
-				loggedNativeEyeCompletion = false;
-				if (RenderEyeViewportsOnly)
-					Brutal.Logging.DefaultCategory.Log.Info("[KSA_XR] Starting the eye viewport diagnostic with empty XR frames.");
-#endif
 				lastStereoError = null;
 
 				return true;

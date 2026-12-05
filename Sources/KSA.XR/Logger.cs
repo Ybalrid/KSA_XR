@@ -2,7 +2,16 @@
 {
 	internal class Logger
 	{
+		private enum Sink
+		{
+			Console
+		};
+
+		private static Sink sink = Sink.Console;
+
 		private static Mutex logMut = new Mutex();
+		
+		
 		private static void writeTag(string? extra = null)
 		{
 			var bgRestore = Console.BackgroundColor;
@@ -42,8 +51,10 @@
 			var bgRestore = Console.BackgroundColor;
 			var fgRestore = Console.ForegroundColor;
 
+			ConsoleColor textColor = ConsoleColor.Red;
+
 			Console.BackgroundColor = ConsoleColor.Black;
-			Console.ForegroundColor = ConsoleColor.Red;
+			Console.ForegroundColor = textColor;
 
 			Console.WriteLine(error);
 

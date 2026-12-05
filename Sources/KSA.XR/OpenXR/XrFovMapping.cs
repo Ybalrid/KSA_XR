@@ -3,6 +3,26 @@ using Evergine.Bindings.OpenXR;
 
 namespace KSA.XR.Runtime
 {
+	/// <summary>
+	/// This is a bodge... 
+	/// 
+	/// The game's renderer do not like asymetric frustum, as far as I've been able to test anyways.
+	/// 
+	/// The standard solution to this problem is to render a symetric FoV with the maximume extents for each 
+	/// eye. This allows the image to be a "normal" rectanlge (of sorts). 
+	/// 
+	/// In the old-school VR APIs it was a pretty normal thing to be able to submit such a render and signal
+	/// to the runtime compositor the actual rendered FoV.
+	/// 
+	/// In OpenXR, this is still doable, when the "mutalbeFoV" properties is returned as true by the runtime.
+	/// 
+	/// *It seems* that, between feb. and dec. 2026, this feature "disapeared" from the Oculus (Meta Horizon Link)
+	/// runtime on PC.
+	/// 
+	/// To be able to submit a render to that runtime (or any other that needs it) properly as projection layer views,
+	/// the code bellow will calcualte the necessary crop to cut out the extra pixels that would not be present on the image
+	/// if rendered asymetrically.
+	/// </summary>
 	internal static class XrFovMapping
 	{
 		internal static (int2 Min, int2 Max) SourceRectangle(XrFovf rendered, XrFovf submitted, int2 size)
