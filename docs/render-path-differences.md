@@ -1,6 +1,6 @@
 # Rendering differences in offscreen stereo
 
-This comparison is based on the installed `KSA.dll` and shaders from KSA **2026.11.25.5949**. In flight, `Program.RenderGame` calls `RenderViewport` for visible secondary viewports, then switches back to `MainViewport` for the desktop scene. XR leases two of the secondary viewports used by **View → Add Camera**. When KSA has a fresh Sun shadow map for XR to sample, the mod records those two viewports at the end of the same command buffer. [Offscreen stereo rendering](offscreen-stereo.md)
+This comparison is based on the installed `KSA.dll` and shaders from KSA **2026.11.25.5949**. In flight, `Program.RenderGame` calls `RenderViewport` for visible secondary viewports, then switches back to `MainViewport` for the desktop scene. XR leases two of the secondary viewports used by **View → Add Camera**. Fresh Sun shadows or active raster particles move those two viewport draws to the end of the same command buffer. [Offscreen stereo rendering](offscreen-stereo.md)
 
 ## Flight passes
 
@@ -10,7 +10,7 @@ Both paths draw planetary terrain and ground clutter, vessels, the star field, a
 | --- | --- | --- |
 | [Nozzle plume and heat shimmer](#engine-exhaust) | The native nozzle plumes stayed aligned in the headset during a burn. The draw uses per-eye depth and refraction. | — |
 | [Volumetric fireballs and explosion smoke](#explosion-volumes) | A gameplay explosion rendered in the headset. Each eye has its own depth and upscaling history. | — |
-| GPU particles, including sparks and small debris | Desktop only. | **Moderate.** Both `ParticleSystem.WriteCommandsColor*` methods take a viewport. Record the eye draws after the shared GPU update, which uses desktop depth for screen-space collisions. |
+| [Raster particles](#raster-particles), including sparks, debris meshes, and billboards | Flying debris was visible in the initial headset test. | The screen-space volumetric particle renderer needs its own view-dependent buffers and eye depth. |
 | Volumetric engine smoke trails and trail shadows | Desktop only. | **High.** Feed plume segments to the per-eye volumetric trail renderers and account for the separate trail shadow cascades and transparency bindings. |
 | [Ocean](#ocean) | XR draws the surface with per-eye refraction. The surface looked correct offshore and at the shoreline. | The underwater composite is a separate pass after scene resolve. |
 | [Planetary rings](#planetary-rings) | XR draws the disk and dust. Saturn's rings matched the desktop view in the headset. | Nearby rock meshes and impostors need culling outputs sized and bounded for the eye frusta. |
@@ -54,6 +54,20 @@ The hooks route the cloud pass to the matching eye renderer after that eye's opa
 The renderers survive headset pauses. The mod checks eye depth and cloud target generations before reuse, replaces stale bindings after GPU idle, and releases the resources on a native trail renderer rebuild or disposal and on XR teardown. The optional Harmony group checks the call sites, including the resolved depth transition before the viewport draw.
 
 The headless check on KSA 2026.11.25.5949 verified Harmony installation alongside the existing renderer hooks, separate motion history for both eyes, and removal of expired volumes from the eye stores. An explosion triggered during normal gameplay rendered in the headset. Targeted checks for depth occlusion, smoke during head motion, and desktop output through a resize are still pending.
+
+## Raster particles
+
+KSA prepares the indirect draw commands and advances its particle simulation once per frame. The GPU update runs after desktop opaque rendering and uses desktop scene depth for collisions. When a raster particle draw has work, the mod records the leased eye views after that update, using the same recording order as the Sun shadow integration. This also applies with Sun shadows disabled. The eye viewports use KSA's forward pipelines. [Eye render order](../Sources/KSA.XR/OpenXR/EyeRenderOrder.cs)
+
+The native raster helper binds the desktop attachments and window extent. XR opens a scope on each eye's offscreen target and reuses KSA's pipelines, mesh buffers, particle buffers, and indirect commands. Opaque particles draw before the ocean and atmosphere. Billboards draw after mesh translucency and before the final scene resolve. KSA's render target handles attachment loads, depth tests, and any MSAA resolves. [Particle pass](../Sources/KSA.XR/RenderPasses/ParticlePass.cs) · [Vulkan indirect draw requirements](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDrawIndexedIndirect.html)
+
+KSA's emitter transforms use the desktop camera as their ECL origin. Before uploading the particle camera matrices, the mod subtracts the eye origin from the desktop origin in double precision and applies that translation before the eye view transform. The particle lighting data uses the desktop origin alongside the shared instances. Each eye gets its own global uniform block and descriptor set per fenced KSA resource frame. No particle buffers or eye attachments are added. The uniform slots survive headset pauses and are released after GPU idle on teardown. [Vulkan descriptor updates](https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html)
+
+The separate screen-space volumetric particle renderer gathers and raymarches into desktop-sized scratch images using the desktop depth binding. It needs its own stereo integration.
+
+KSA's `Content/Core/ExplosionAssets.xml` lists metal debris and sparks alongside the fireball volumes. In `ParticleEmitterAssets.xml`, `DebrisMetalA` draws a shrapnel mesh through `PbrNoCull` and `ExplosionSparks` draws through `Pbr`. Both use the raster particle path.
+
+The headless probe verified the single update, draw order, per-eye projection, and particle-driven eye scheduling with no Sun shadow samples. Flying debris was visible during explosions in the initial headset test. Targeted checks for placement, depth occlusion, and desktop output with MSAA are pending.
 
 ## Ocean
 
@@ -101,7 +115,7 @@ The native secondary path provides a usable baseline. Adding effects independent
 
 ## Vehicle editor
 
-The headset goes blank in vehicle build mode. With `Program.EditorFlag` set, `Program.Render` dispatches to `RenderEditor`, which draws the main viewport and skips the secondary viewport loop in `RenderGame`. The mod also checks `EditorFlag` during stereo preparation and ends the XR frame with zero layers in this mode. Editor stereo would need eye draws through the editor path and access to its prepared part geometry. [XR frame preparation and submission](../Sources/KSA.XR/OpenXR/StereoFrames.cs#L155)
+The headset goes blank in vehicle build mode. With `Program.EditorFlag` set, `Program.Render` dispatches to `RenderEditor`, which draws the main viewport and skips the secondary viewport loop in `RenderGame`. The mod also checks `EditorFlag` during stereo preparation and ends the XR frame with zero layers in this mode. Editor stereo would need eye draws through the editor path and access to its prepared part geometry. [XR frame preparation and submission](../Sources/KSA.XR/OpenXR/StereoFrames.cs)
 
 ## Map mode
 

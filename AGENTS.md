@@ -27,6 +27,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `OpenXR.cs` manages the instance, runtime events, session and swapchain allocation, and view location.
   - `SessionLifecycle.cs` handles READY and STOPPING, stereo-frame reset on pause and resume, and the session state exposed to the debug UI.
   - `StereoFrames.cs` prepares and completes stereo frames, tracks eye outputs, and copies them into the OpenXR swapchain images.
+  - `EyeRenderOrder.cs` schedules leased eye draws after the desktop when they need current Sun maps or updated particle buffers.
   - `XrViewports.cs` manages secondary viewport leases, eye camera setup, and Harmony frame hooks.
   - `XrFovMapping.cs` computes symmetric render frusta and crop rectangles for fixed-FOV runtimes.
   - `VulkanInitPatches.cs` injects the required Vulkan extensions and captures the game's device and graphics queue bindings.
@@ -42,6 +43,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `ExplosionPass.cs` feeds KSA's simulated fireballs and smoke to the native cloud pass with independent per-eye volume uploads and motion history. [Explosion volumes](docs/render-path-differences.md#explosion-volumes)
   - `GizmoPassPatches.cs` sizes KSA's shared gizmo color and depth attachments for every registered gizmo view. [Gizmo attachments](docs/offscreen-stereo.md#eye-resolution)
   - `OceanPass.cs` records the native ocean surface with per-eye depth and refraction inputs and wave data shared between the eyes. [Ocean](docs/render-path-differences.md#ocean)
+  - `ParticlePass.cs` draws native mesh and billboard particles using eye depth and camera matrices rebased to the desktop particle origin. [Raster particles](docs/render-path-differences.md#raster-particles)
   - `RingPass.cs` routes the native ring disk and dust draws to the eye targets within KSA's transparency pass. [Planetary rings](docs/render-path-differences.md#planetary-rings)
   - `SunShadowPass.cs` reuses same-frame Sun shadow maps with per-eye sampling uniforms. [Sun shadows](docs/render-path-differences.md#sun-shadows)
 - [Offscreen stereo rendering](docs/offscreen-stereo.md) records the frame sequence, shared slot and GPU resource costs, and test results.
@@ -90,7 +92,7 @@ KSA.Program.OnFrame
         -> Program.RenderViewport (visible secondary views at the normal call site)
         -> terrain Sun and cascaded shadow passes
         -> desktop scene, composite and UI
-        -> Program.RenderViewport (deferred eye calls when Sun maps are available)
+        -> Program.RenderViewport (late eye calls for Sun shadows or raster particles)
   -> Program.PostRender
      -> Core.Renderer.TrySubmitFrame
         -> Graphics queue submission and window presentation
@@ -111,7 +113,7 @@ Current assembly inspection has shown `Program.RenderGame` coordinating simulati
 
 1. Claim two secondary views through `ViewportRegistry` on session creation. Their resize requests use the actual per-eye swapchain extents. KSA applies the requests through its native viewport rebuild path, including when the views are hidden.
 2. In the `Program.OnPreRender` prefix, wait and begin the XR frame after the normal desktop camera and UI update. Once both targets are ready, locate poses for one display time, set up both cameras, and show the leased views.
-3. KSA prepares and records both secondary views and the normal desktop view. When current Sun shadow data is available, the mod defers only the eye calls to the end of `RenderGame` in the same command buffer. The `RenderViewport` postfix records each eye's selected color image handle and generation. The `TrySubmitFrame` postfix tracks successful submission for that renderer and game frame.
+3. KSA prepares and records both secondary views and the normal desktop view. Current Sun shadow data or pending raster particle draws move only the two eye calls to the end of `RenderGame` in the same command buffer. The `RenderViewport` postfix records each eye's selected color image handle and generation. The `TrySubmitFrame` postfix tracks successful submission for that renderer and game frame.
 4. In the StarMap after-frame callback, confirm both outputs still match the submitted frame, then acquire, wait, blit, release, and end the XR frame. Hide both views and clear the tracking for the next frame. A skipped render or failed validation ends with zero layers. The `Program.OnFrame` finalizer handles exceptional exits.
 
 KSA owns the eye render targets and their resize lifecycle. Check ownership, actual extent, image identity, and generation before recording a copy. The leases consume two of four secondary camera slots. Releasing them makes those slots available again and requests their previous target sizes.

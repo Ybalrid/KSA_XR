@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using Brutal;
 using Brutal.Memory;
@@ -9,6 +8,7 @@ using Brutal.VulkanApi.Abstractions;
 using HarmonyLib;
 using KSA.Rendering;
 using KSA.Rendering.Lighting;
+using KSA.XR.Runtime;
 using RenderCore;
 using RenderCore.Systems;
 using CascadeData = KSA.Rendering.Lighting.CascadedShadowMap.CascadeUboData;
@@ -21,8 +21,6 @@ namespace KSA.XR.RenderPasses
 	{
 		internal static class NativeFields
 		{
-			internal static readonly AccessTools.FieldRef<IViewport?> RenderedViewport =
-				AccessTools.StaticFieldRefAccess<IViewport?>(AccessTools.DeclaredField(typeof(Program), "_renderedViewport"));
 			internal static readonly AccessTools.FieldRef<CascadedShadowSystem, CascadedShadowMap> CascadeMap =
 				AccessTools.FieldRefAccess<CascadedShadowSystem, CascadedShadowMap>("_cascadedShadowMap");
 			internal static readonly AccessTools.FieldRef<CascadedShadowMap, PtrOwner<CascadeData>> CascadeUniforms =
@@ -130,9 +128,9 @@ namespace KSA.XR.RenderPasses
 			cascades = null;
 
 			var frame = Program.FrameNumber;
-			var terrainMap = terrainSample.Matches(frame, frameIndex) && ReferenceEquals(terrainSample.Map, Program.SunShadowSystem.TerrainShadowMap)
+			var terrainMap = !failed && terrainSample.Matches(frame, frameIndex) && ReferenceEquals(terrainSample.Map, Program.SunShadowSystem.TerrainShadowMap)
 				? terrainSample.Map : null;
-			var cascadeMap = cascadeSample.Matches(frame, frameIndex) && ReferenceEquals(cascadeSample.Map, NativeFields.CascadeMap(program.CascadedShadowSystem))
+			var cascadeMap = !failed && cascadeSample.Matches(frame, frameIndex) && ReferenceEquals(cascadeSample.Map, NativeFields.CascadeMap(program.CascadedShadowSystem))
 				? cascadeSample.Map : null;
 
 			var renderer = Program.GetRenderer();
@@ -155,7 +153,7 @@ namespace KSA.XR.RenderPasses
 				Logger.error($"XR Sun shadow uniforms could not be prepared. {error}");
 			}
 
-			var desktopViewport = NativeFields.RenderedViewport();
+			var desktopViewport = EyeRenderOrderPatches.NativeFields.RenderedViewport();
 			try
 			{
 				for (int eye = 0; eye < 2; ++eye)
@@ -174,7 +172,7 @@ namespace KSA.XR.RenderPasses
 			}
 			finally
 			{
-				NativeFields.RenderedViewport() = desktopViewport;
+				EyeRenderOrderPatches.NativeFields.RenderedViewport() = desktopViewport;
 			}
 		}
 
@@ -262,24 +260,18 @@ namespace KSA.XR.RenderPasses
 
 	internal static class SunShadowPassPatches
 	{
-		private static Action<Program, CommandBuffer, IViewport, int> renderViewport = null!;
-
 		internal static bool Install()
 		{
 			var harmony = new Harmony("KSA_XR.sun-shadows");
 			try
 			{
 				RuntimeHelpers.RunClassConstructor(typeof(SunShadowPass.NativeFields).TypeHandle);
-				renderViewport = Target(typeof(Program), "RenderViewport", [typeof(CommandBuffer), typeof(IViewport), typeof(int)])
-					.CreateDelegate<Action<Program, CommandBuffer, IViewport, int>>();
 				harmony.Patch(Target(typeof(SunShadowTechnique), "CalculateTerrainData", [typeof(Camera), typeof(float3),
 					typeof(SunShadowTechnique.RenderVpMatrix).MakeByRefType(), typeof(TerrainData).MakeByRefType(),
 					typeof(float3).MakeByRefType(), typeof(float).MakeByRefType()]), postfix: Hook(nameof(CaptureTerrain)));
 				harmony.Patch(Target(typeof(CascadedShadowMap), nameof(CascadedShadowMap.UploadCascades),
 					[typeof(Span<CascadedShadowMap.CascadeData>), typeof(CascadedShadowSystem.Settings), typeof(int)]),
 					postfix: Hook(nameof(CaptureCascades)));
-				harmony.Patch(Target(typeof(Program), "RenderGame", [typeof(AcquiredFrame), typeof(double)]),
-					transpiler: Hook(nameof(DeferEyeViews)));
 				return true;
 			}
 			catch (Exception error)
@@ -311,70 +303,6 @@ namespace KSA.XR.RenderPasses
 				(GameSettings.ShowTerrainShadows() || GameSettings.ShowVesselInCascadeShadows()) &&
 				ReferenceEquals(__instance, SunShadowPass.NativeFields.CascadeMap(Program.GetCSMSystem())))
 				xr.SunShadows.CaptureCascades(__instance, Program.RenderedViewport.GetCamera(), __2);
-		}
-
-		private static void RecordOrDefer(Program program, CommandBuffer commandBuffer, IViewport viewport, int frameIndex, ref int eyes)
-		{
-			if (ModInit.openxr is { } xr && xr.TryGetStereoEye(viewport, out int eye, out _) &&
-				xr.SunShadows.HasSamples(Program.FrameNumber, frameIndex))
-			{
-				eyes |= 1 << eye;
-				return;
-			}
-			renderViewport(program, commandBuffer, viewport, frameIndex);
-		}
-
-		private static void RecordDeferredViews(Program program, CommandBuffer commandBuffer, int frameIndex, int eyes)
-		{
-			if (eyes != 0 && ModInit.openxr is { } xr)
-				xr.SunShadows.RecordDeferredViews(xr, program, commandBuffer, frameIndex, eyes, renderViewport);
-		}
-
-		private static IEnumerable<CodeInstruction> DeferEyeViews(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
-		{
-			var codes = instructions.ToList();
-			var viewDraw = renderViewport.Method;
-			var endFrame = Target(typeof(GpuProfiler), nameof(GpuProfiler.EndFrame), [typeof(CommandBuffer)]);
-			var endSun = Target(typeof(SunMap), nameof(SunMap.EndDepthPass), [typeof(CommandBuffer)]);
-			var filterCascades = Target(typeof(CascadedShadowSystem), nameof(CascadedShadowSystem.DispatchPostFilterPass), [typeof(CommandBuffer)]);
-			int viewIndex = codes.FindIndex(code => code.Calls(viewDraw));
-			int endIndex = codes.FindIndex(code => code.Calls(endFrame));
-			int sunIndex = codes.FindIndex(code => code.Calls(endSun));
-			int cascadeIndex = codes.FindIndex(code => code.Calls(filterCascades));
-			if (viewIndex < 4 || sunIndex <= viewIndex || cascadeIndex <= sunIndex || endIndex <= cascadeIndex + 2 ||
-				endIndex + 3 != codes.Count - 1 ||
-				codes.Count(code => code.Calls(viewDraw)) != 1 || codes.Count(code => code.Calls(endFrame)) != 1 ||
-				codes.Count(code => code.Calls(endSun)) != 1 || codes.Count(code => code.Calls(filterCascades)) != 1 ||
-				!codes[viewIndex - 4].IsLdarg(0) || !codes[viewIndex - 3].IsLdloc() || !codes[viewIndex - 1].IsLdloc() ||
-				!codes[endIndex - 2].LoadsField(AccessTools.DeclaredField(typeof(Profiler), nameof(Profiler.Gpu))) ||
-				codes[endIndex - 1].opcode != codes[viewIndex - 3].opcode ||
-				!Equals(codes[endIndex - 1].operand, codes[viewIndex - 3].operand) ||
-				codes[endIndex + 1].opcode != codes[endIndex - 1].opcode ||
-				!Equals(codes[endIndex + 1].operand, codes[endIndex - 1].operand) ||
-				codes[endIndex + 2].operand is not MethodInfo commandEnd ||
-				commandEnd.DeclaringType != typeof(VkDeviceExtensions) || commandEnd.Name != nameof(VkDeviceExtensions.End) ||
-				codes[endIndex + 3].opcode != OpCodes.Ret)
-				throw new InvalidOperationException("Expected secondary views before Sun shadows and an open graphics command buffer after the desktop render.");
-
-			var eyes = generator.DeclareLocal(typeof(int));
-			// Record exactly the leased views encountered in this RenderGame call.
-			// The desktop and other secondary views keep their native draw order.
-			InsertBefore(codes, endIndex - 2, [new(OpCodes.Ldarg_0), new(codes[viewIndex - 3].opcode, codes[viewIndex - 3].operand),
-				new(codes[viewIndex - 1].opcode, codes[viewIndex - 1].operand), new(OpCodes.Ldloc, eyes),
-				CodeInstruction.Call(typeof(SunShadowPassPatches), nameof(RecordDeferredViews))]);
-			codes[viewIndex].opcode = OpCodes.Call;
-			codes[viewIndex].operand = AccessTools.DeclaredMethod(typeof(SunShadowPassPatches), nameof(RecordOrDefer));
-			InsertBefore(codes, viewIndex, [new(OpCodes.Ldloca, eyes)]);
-			return codes;
-		}
-
-		private static void InsertBefore(List<CodeInstruction> codes, int index, CodeInstruction[] inserted)
-		{
-			inserted[0].labels.AddRange(codes[index].labels);
-			inserted[0].blocks.AddRange(codes[index].blocks);
-			codes[index].labels.Clear();
-			codes[index].blocks.Clear();
-			codes.InsertRange(index, inserted);
 		}
 	}
 }

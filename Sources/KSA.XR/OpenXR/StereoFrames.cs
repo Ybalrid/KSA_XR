@@ -39,6 +39,7 @@ namespace KSA.XR
 		internal OceanPass Ocean { get; } = new();
 		internal RingPass Rings { get; } = new();
 		internal ExplosionPass Explosions { get; } = new();
+		internal ParticlePass Particles { get; } = new();
 		internal SunShadowPass SunShadows { get; } = new();
 
 		private VkFormat ConfigureEyeTransfer(global::Core.Renderer renderer)

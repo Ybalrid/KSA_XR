@@ -1,6 +1,7 @@
 ﻿using HarmonyLib;
 using StarMap.API;
 using KSA.XR.RenderPasses;
+using KSA.XR.Runtime;
 
 namespace KSA.XR
 {
@@ -37,13 +38,16 @@ namespace KSA.XR
 		internal static (string Name, bool Installed)[] InstallPatches()
 		{
 			harmony.PatchAll(typeof(ModInit).Assembly);
+			bool eyeOrder = EyeRenderOrderPatches.Install();
 			return
 			[
 				("Engine exhaust", ExhaustPassPatches.Install()),
 				("Ocean", OceanPassPatches.Install()),
 				("Planetary rings", RingPassPatches.Install()),
 				("Explosion volumes", ExplosionPassPatches.Install()),
-				("Sun shadows", SunShadowPassPatches.Install())
+				("Eye render order", eyeOrder),
+				("Sun shadows", eyeOrder && SunShadowPassPatches.Install()),
+				("Raster particles", eyeOrder && ParticlePassPatches.Install())
 			];
 		}
 
