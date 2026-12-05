@@ -384,6 +384,21 @@ namespace KSA.XR
 
 		long xrDisplayTime = 0;
 		XrCompositionLayerProjectionView[] layerProjectionViews = new XrCompositionLayerProjectionView[2];
+
+		XrPath[] handPaths = new XrPath[2];
+		XrAction handPoseAction;
+		XrActionSet actionSet;
+
+		XrSpace[] handActionSpaces = new XrSpace[2];
+		XrPosef[] handGripPose = new XrPosef[2];
+		bool[] handGripTracked = new bool[2];
+
+		public XrPosef[] MostRecentHandPoses => handGripPose;
+
+		XrPath profile;
+		XrPath leftHandPose;
+		XrPath rightHandPose;
+
 		#endregion
 
 		#region OpenXR Debug Infrastructure
@@ -480,20 +495,6 @@ namespace KSA.XR
 			}
 		}
 
-		XrPath[] handPaths = new XrPath[2];
-		XrAction handPoseAction;
-		XrActionSet actionSet;
-
-		XrSpace[] handActionSpaces = new XrSpace[2];
-		XrPosef[] handGripPose = new XrPosef[2];
-		bool[] handGripTracked = new bool[2];
-
-		public XrPosef[] MostRecentHandPoses => handGripPose;
-
-		XrPath profile;
-		XrPath leftHandPose;
-		XrPath rightHandPose;
-
 		private unsafe void SetupActions()
 		{
 			handPaths[0] = xrPath("/user/hand/left");
@@ -539,7 +540,6 @@ namespace KSA.XR
 			CheckXRCall(xrSuggestInteractionProfileBindings(instance, &suggested));
 		}
 
-
 		private void CheckOptionalExtensionsEnablement()
 		{
 			bool hasHandInteraction = enabledOptionalExtensions[XR_EXT_HAND_INTERACTION_EXTENSION_NAME];
@@ -550,11 +550,9 @@ namespace KSA.XR
 			Logger.message($"Controller model backend: {controllerModelBackend}");
 		}
 
-
 		HashSet<XrResult> pollEventAllowedResults = new HashSet<XrResult>() { XrResult.XR_EVENT_UNAVAILABLE };
 
 		XrSessionState currentSessionState;
-
 
 		private unsafe void HandleAllPendingXREvents()
 		{
@@ -1273,13 +1271,13 @@ namespace KSA.XR
 			ClearControllerModels();
 		}
 
-        /// <summary>
-        /// Checks if the specified optional OpenXR extension is available in the runtime.
+		/// <summary>
+		/// Checks if the specified optional OpenXR extension is available in the runtime.
 		/// If the extension is not available, it returns false without throwing an exception.
-        /// </summary>
-        /// <param name="extName"></param>
-        /// <returns>true if the extension is available, false otherwise</returns>
-        private bool CheckOptionalExtensionIsAvailable(string extName)
+		/// </summary>
+		/// <param name="extName"></param>
+		/// <returns>true if the extension is available, false otherwise</returns>
+		private bool CheckOptionalExtensionIsAvailable(string extName)
 		{
 			return runtimeAvailableOpenXRExtensions.Contains(extName);
 		}
