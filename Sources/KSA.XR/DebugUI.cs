@@ -140,6 +140,9 @@ namespace KSA.XR
 
 					if (!XrSessionStarted)
 					{
+						if (ImGui.Button("Start XrSession"))
+							XrSessionStarted = xr.CreateSesionAndAllocateSwapchains(renderBufferResoltuionScale);
+
 						ImGui.DragFloat("XR Resolution Scaler", ref renderBufferResoltuionScale, 0.01f, 0.5f, 2f);
 						if (ImGui.Button("Reset Scale"))
 							renderBufferResoltuionScale = 1;
@@ -151,13 +154,11 @@ namespace KSA.XR
 							uint height = (uint)(config.recommendedImageRectHeight * renderBufferResoltuionScale);
 							ImGui.Text($"{(OpenXR.EyeIndex)eye} eye resolution: {width}x{height}");
 						}
+
 						ImGui.Text($"Secondary camera slots available: {ViewportRegistry.AvailableSecondaryCount} (XR uses 2)");
-
-						if (ImGui.Button("Start XrSession"))
-							XrSessionStarted = xr.CreateSesionAndAllocateSwapchains(renderBufferResoltuionScale);
 					}
-
-					if (XrSessionStarted)
+					
+					if(XrSessionStarted)
 					{
 						if (ImGui.Button("End XrSession"))
 						{
@@ -165,10 +166,7 @@ namespace KSA.XR
 							XrSessionStarted = false;
 						}
 
-						var yellowColor = new float4();
-						yellowColor.A = 1;
-						yellowColor.R = 1;
-						yellowColor.G = 1;
+						var yellowColor = new float4(1F, 1F, 0F, 1F);
 						ImGui.TextColored(yellowColor, $"XrSession {xr.Session.Handle}");
 						ImGui.Text($"Session state: {xr.SessionState}; running: {xr.IsSessionRunning}");
 
@@ -181,7 +179,7 @@ namespace KSA.XR
 							ImGui.Text($"Pos{pose.position.ToString("f5")}");
 							ImGui.Text($"Rot{pose.orientation.ToString("f5")}");
 						}
-						
+
 						for (int i = 0; i < 2; ++i)
 						{
 							var pose = xr.MostRecentHandPoses[i];
