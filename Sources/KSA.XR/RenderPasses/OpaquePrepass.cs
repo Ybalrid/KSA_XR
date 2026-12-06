@@ -6,6 +6,7 @@ using Brutal.VulkanApi;
 using HarmonyLib;
 using KSA.Atmosphere.Rendering;
 using KSA.Rendering;
+using KSA.Rendering.Lighting;
 using Renderer = Core.Renderer;
 
 namespace KSA.XR.RenderPasses
@@ -27,12 +28,15 @@ namespace KSA.XR.RenderPasses
 		private (PrePassData Left, PrePassData Right)? eyes;
 		private (AmbientOcclusionPass Left, AmbientOcclusionPass Right)? occlusion;
 		private (CloudShadowPass Left, CloudShadowPass Right)? cloudShadows;
+		private (ClusteredLightPass Left, ClusteredLightPass Right)? clusteredLighting;
 		private GameSettings.AmbientOcclusionQuality aoQuality;
 		private ulong? preparedFrame;
 		private bool failed;
 		private bool aoFailed;
 		private CloudShadowPass.CloudInputs? failedCloudInputs;
 		private CloudShadowPass.VolumeSample? cloudVolume;
+		private ClusteredLightSystem? failedLightSystem;
+		private ClusteredLightPass.ShadowSample? localShadows;
 
 		internal bool HasResources => eyes.HasValue;
 
@@ -40,12 +44,14 @@ namespace KSA.XR.RenderPasses
 		{
 			preparedFrame = null;
 			cloudVolume = null;
+			localShadows = null;
 			var useAo = AmbientOcclusionPatches.Installed && GameSettings.ShowAmbientOcclusion();
 			var cloudInputs = CloudShadowPassPatches.Installed && GameSettings.ShowClouds() &&
 				GameSettings.Current.Graphics.CloudShadows != GameSettings.CloudShadows.Off && Program.Instance is { } program
 				? CloudShadowPass.FindInputs(program, left) ?? CloudShadowPass.FindInputs(program, right)
 				: null;
-			if (!useAo && cloudInputs == null)
+			var lightSystem = ClusteredLightPassPatches.Installed ? Program.LightSystem as ClusteredLightSystem : null;
+			if (!useAo && cloudInputs == null && lightSystem == null)
 			{
 				ReleaseWhenIdle();
 				return;
@@ -83,7 +89,29 @@ namespace KSA.XR.RenderPasses
 
 			PrepareAmbientOcclusion(useAo);
 			PrepareCloudShadows(cloudInputs);
-			if (occlusion.HasValue || cloudShadows.HasValue) preparedFrame = Program.FrameNumber;
+			PrepareClusteredLighting(lightSystem);
+			if (occlusion.HasValue || cloudShadows.HasValue || clusteredLighting.HasValue) preparedFrame = Program.FrameNumber;
+		}
+
+		private void PrepareClusteredLighting(ClusteredLightSystem? source)
+		{
+			if (!ReferenceEquals(failedLightSystem, source)) failedLightSystem = null;
+			try
+			{
+				if (clusteredLighting is { } active && !ReferenceEquals(active.Left.Source, source))
+				{
+					renderer!.Device.WaitIdle();
+					DisposePair(ref clusteredLighting);
+				}
+				if (source == null || failedLightSystem != null || clusteredLighting.HasValue || eyes is not { } pair) return;
+
+				clusteredLighting = CreatePair<ClusteredLightPass>(eye => new(eye == 0 ? pair.Left : pair.Right, source));
+			}
+			catch (Exception error) when (error is not VkResultError { Result: VkResult.ErrorDeviceLost })
+			{
+				failedLightSystem = source;
+				Logger.error($"XR clustered lighting resources could not be prepared. {error}");
+			}
 		}
 
 		private void PrepareCloudShadows(CloudShadowPass.CloudInputs? inputs)
@@ -185,12 +213,34 @@ namespace KSA.XR.RenderPasses
 			if (!ReferenceEquals(template, owner!.OpaquePrePassData.Target) || !Matches(data.Target, size, template!.Samples) ||
 				(Program.CompositeViewportSizeOverride is { } viewportOverride && viewportOverride != size)) return;
 
+			var lighting = clusteredLighting is { } clusters ? eye == 0 ? clusters.Left : clusters.Right : null;
+			bool needsClusteredLighting = lighting?.NeedsPrepass(viewport) == true;
+			if (!needsClusteredLighting && !cloudShadows.HasValue && !occlusion.HasValue) return;
+
 			ref var camera = ref GlobalShaderBindings.CameraData(viewport.ShaderSlot);
 			Native.BeginRendering(commandBuffer, data);
 			try { DrawOpaqueGeometry(commandBuffer, viewport, frameIndex, camera); }
 			finally { data.Target.EndRendering(commandBuffer); }
 			if (cloudShadows is { } clouds) (eye == 0 ? clouds.Left : clouds.Right).Render(commandBuffer, viewport, frameIndex, cloudVolume);
 			if (occlusion is { } ao) (eye == 0 ? ao.Left : ao.Right).Render(commandBuffer, camera);
+			if (needsClusteredLighting) lighting!.Render(commandBuffer, viewport, frameIndex, localShadows);
+		}
+
+		internal void RestoreClusteredLighting(int eye)
+		{
+			if (clusteredLighting is { } pair) (eye == 0 ? pair.Left : pair.Right).RestoreBinding();
+		}
+
+		internal bool NeedsLocalShadows(IViewport viewport, int eye) =>
+			preparedFrame == Program.FrameNumber && clusteredLighting is { } pair &&
+			(eye == 0 ? pair.Left : pair.Right).NeedsPrepass(viewport) && ClusteredLightPass.HasLocalShadows(pair.Left.Source);
+
+		internal void CaptureLocalShadows(ClusteredLightSystem source, CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
+		{
+			// The desktop shadow pass has recorded the depth-write to compute-read barrier.
+			if (preparedFrame == Program.FrameNumber && clusteredLighting is { } pair && ReferenceEquals(pair.Left.Source, source) &&
+				ReferenceEquals(viewport, Program.MainViewport) && ClusteredLightPass.HasLocalShadows(source))
+				localShadows = new(source.ShadowMap, viewport.GetCamera().PositionEcl, Program.FrameNumber, frameIndex, commandBuffer);
 		}
 
 		internal bool NeedsCloudShadows(IViewport viewport, int eye) =>
@@ -269,14 +319,20 @@ namespace KSA.XR.RenderPasses
 			template = null;
 			preparedFrame = null;
 			cloudVolume = null;
+			localShadows = null;
 			failed = false;
 			aoFailed = false;
 			failedCloudInputs = null;
-			try { DisposePair(ref cloudShadows); }
+			failedLightSystem = null;
+			try { DisposePair(ref clusteredLighting); }
 			finally
 			{
-				try { DisposePair(ref occlusion); }
-				finally { DisposePair(ref eyes); }
+				try { DisposePair(ref cloudShadows); }
+				finally
+				{
+					try { DisposePair(ref occlusion); }
+					finally { DisposePair(ref eyes); }
+				}
 			}
 		}
 	}
