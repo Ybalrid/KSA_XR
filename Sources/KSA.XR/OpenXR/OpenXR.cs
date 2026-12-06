@@ -1204,7 +1204,7 @@ namespace KSA.XR
 				SceneBloom.Clear();
 				Particles.Clear();
 				SunShadows.Clear();
-				PartPrepass.Clear();
+				ScenePrepass.Clear();
 				//Cleanup all our Vulkan objects, if allocated
 				if (copyCommandBuffer.VkHandle != 0)
 				{
@@ -1256,7 +1256,7 @@ namespace KSA.XR
 		{
 			if (vkDevice != null && (eyeCompositeTransferImage != null || EngineExhaust.HasResources || Ocean.HasResources ||
 				Rings.HasResources || VolumetricTrails.HasResources || SceneBloom.HasResources || Particles.HasResources ||
-				SunShadows.HasResources || PartPrepass.HasResources))
+				SunShadows.HasResources || ScenePrepass.HasResources))
 			{
 				vkDevice.WaitIdle();
 				ClearEyeTransferImage();
@@ -1267,7 +1267,7 @@ namespace KSA.XR
 				SceneBloom.Clear();
 				Particles.Clear();
 				SunShadows.Clear();
-				PartPrepass.Clear();
+				ScenePrepass.Clear();
 			}
 			xrViewports.Release();
 			ClearControllerModels();

@@ -9,7 +9,7 @@ using Renderer = Core.Renderer;
 
 namespace KSA.XR.RenderPasses
 {
-	internal sealed class OpaquePartPrepass
+	internal sealed class OpaquePrepass
 	{
 		internal static class Native
 		{
@@ -20,10 +20,34 @@ namespace KSA.XR.RenderPasses
 					.CreateDelegate<Action<CommandBuffer, PrePassData>>();
 		}
 
+		private sealed class EyeResources : IDisposable
+		{
+			internal readonly PrePassData Prepass;
+			internal readonly AmbientOcclusionPass Occlusion;
+
+			internal EyeResources(PrePassData prepass)
+			{
+				Prepass = prepass;
+				try { Occlusion = new(prepass); }
+				catch
+				{
+					prepass.Dispose();
+					throw;
+				}
+			}
+
+			public void Dispose()
+			{
+				try { Occlusion.Dispose(); }
+				finally { Prepass.Dispose(); }
+			}
+		}
+
 		private Renderer? renderer;
 		private PrePassRenderer? owner;
 		private MultiRenderTarget? template;
-		private (PrePassData Left, PrePassData Right)? eyes;
+		private (EyeResources Left, EyeResources Right)? eyes;
+		private GameSettings.AmbientOcclusionQuality aoQuality;
 		private ulong? preparedFrame;
 		private bool failed;
 
@@ -32,6 +56,12 @@ namespace KSA.XR.RenderPasses
 		internal void Prepare(Renderer currentRenderer, IViewport? left, IViewport? right)
 		{
 			preparedFrame = null;
+			if (!GameSettings.ShowAmbientOcclusion())
+			{
+				if (HasResources || failed) ReleaseWhenIdle();
+				return;
+			}
+
 			if (failed || left == null || right == null ||
 				Program.Instance.PrePassRenderer is not { OpaquePrePassData.Target: { } source } currentOwner ||
 				PartModelRenderer.PrePassData.Pipeline.VkHandle == 0 || PartModelRenderer.PrePassData.PipelineDynamic.VkHandle == 0)
@@ -40,11 +70,12 @@ namespace KSA.XR.RenderPasses
 			var leftSize = left.Size;
 			var rightSize = right.Size;
 			var samples = source.Samples;
+			var quality = GameSettings.Current.Graphics.AmbientOcclusionQuality;
 			if (leftSize.X <= 0 || leftSize.Y <= 0 || rightSize.X <= 0 || rightSize.Y <= 0) return;
 
 			if (eyes is not { } pair || !ReferenceEquals(renderer, currentRenderer) || !ReferenceEquals(owner, currentOwner) ||
-				!ReferenceEquals(template, source) ||
-				!Matches(pair.Left.Target, leftSize, samples) || !Matches(pair.Right.Target, rightSize, samples))
+				!ReferenceEquals(template, source) || aoQuality != quality ||
+				!Matches(pair.Left.Prepass.Target, leftSize, samples) || !Matches(pair.Right.Prepass.Target, rightSize, samples))
 			{
 				try
 				{
@@ -53,11 +84,12 @@ namespace KSA.XR.RenderPasses
 					renderer = currentRenderer;
 					owner = currentOwner;
 					template = source;
+					aoQuality = quality;
 				}
 				catch (Exception error) when (error is not VkResultError { Result: VkResult.ErrorDeviceLost })
 				{
 					failed = true;
-					Logger.error($"XR opaque part prepass targets could not be prepared. {error}");
+					Logger.error($"XR prepass and ambient occlusion resources could not be prepared. {error}");
 					return;
 				}
 			}
@@ -65,15 +97,15 @@ namespace KSA.XR.RenderPasses
 			preparedFrame = Program.FrameNumber;
 		}
 
-		private static (PrePassData Left, PrePassData Right) CreateTargets(Renderer renderer, MultiRenderTarget source,
+		private static (EyeResources Left, EyeResources Right) CreateTargets(Renderer renderer, MultiRenderTarget source,
 			VkSampleCountFlags samples, int2 leftSize, int2 rightSize)
 		{
 			if (source.ColorImage is not [{ } normals, { } roughness] || source.DepthImage is not { } depth)
 				throw new InvalidOperationException("KSA's opaque prepass needs normal, roughness and depth images.");
 
 			VkFormat[] formats = [normals.Format, roughness.Format];
-			var left = Create("XR Left opaque part prepass", leftSize);
-			try { return (left, Create("XR Right opaque part prepass", rightSize)); }
+			var left = Create("XR Left opaque prepass", leftSize);
+			try { return (left, Create("XR Right opaque prepass", rightSize)); }
 			catch
 			{
 				left.Dispose();
@@ -82,11 +114,11 @@ namespace KSA.XR.RenderPasses
 
 			// PrePassData.Build would allocate at the window extent. Only the
 			// formats and sample count come from KSA's desktop pipeline target.
-			PrePassData Create(string name, int2 size) => new(name)
+			EyeResources Create(string name, int2 size) => new(new PrePassData(name)
 			{
 				Target = new MultiRenderTarget(renderer, name, new VkExtent2D(size.X, size.Y), formats,
 					depth.Format, 1, samples, inPreserveMultisampleAttachments: true)
-			};
+			});
 		}
 
 		private static bool Matches(MultiRenderTarget target, int2 size, VkSampleCountFlags samples)
@@ -99,22 +131,52 @@ namespace KSA.XR.RenderPasses
 		{
 			if (preparedFrame != Program.FrameNumber || eyes is not { } pair ||
 				!xr.TryGetStereoEye(viewport, out int eye, out _) || !ReferenceEquals(Program.RenderedViewport, viewport) ||
-				!viewport.HasAny(ViewportOptionFlags.RenderPartModels) || (uint)frameIndex >= (uint)renderer!.MaxFramesInFlight)
+				(uint)frameIndex >= (uint)renderer!.MaxFramesInFlight)
 				return;
 
-			var data = eye == 0 ? pair.Left : pair.Right;
+			var resources = eye == 0 ? pair.Left : pair.Right;
+			var data = resources.Prepass;
 			var size = viewport.Size;
 			if (!ReferenceEquals(template, owner!.OpaquePrePassData.Target) || !Matches(data.Target, size, template!.Samples) ||
 				(Program.CompositeViewportSizeOverride is { } viewportOverride && viewportOverride != size)) return;
 
+			ref var camera = ref GlobalShaderBindings.CameraData(viewport.ShaderSlot);
 			Native.BeginRendering(commandBuffer, data);
-			try
-			{
-				// Both pipelines use dynamic viewport/scissor. The native draw sets them
-				// from RenderedViewport and binds that view's shader slot and part data.
-				PartModelRenderer.PrePassData.WriteCommands(commandBuffer, viewport, frameIndex);
-			}
+			try { DrawOpaqueGeometry(commandBuffer, viewport, frameIndex, camera); }
 			finally { data.Target.EndRendering(commandBuffer); }
+			resources.Occlusion.Render(commandBuffer, camera);
+		}
+
+		internal VkDescriptorSet GetAmbientOcclusionSet(int eye) =>
+			preparedFrame == Program.FrameNumber && eyes is { } pair
+				? (eye == 0 ? pair.Left : pair.Right).Occlusion.GetSamplingSet()
+				: default;
+
+		private static void DrawOpaqueGeometry(CommandBuffer commandBuffer, IViewport viewport, int frameIndex, in UboCameraData camera)
+		{
+			var terrain = viewport.HasAny(ViewportOptionFlags.RenderTerrain) ? Program.GetPlanetRenderer() : null;
+			if (terrain != null)
+			{
+				var viewData = terrain.ViewportData(viewport);
+				bool renderedInPrePass = viewData.RenderedInPrePass;
+				// The color pass can use depth-equal only when terrain has written
+				// to its depth attachment. This draw writes to the eye prepass target.
+				try { terrain.RenderPrePass(commandBuffer, viewport, frameIndex); }
+				finally { viewData.RenderedInPrePass = renderedInPrePass; }
+			}
+
+			if (viewport.HasAny(ViewportOptionFlags.RenderPartModels))
+				PartModelRenderer.PrePassData.WriteCommands(commandBuffer, viewport, frameIndex);
+			StaticObjectRenderer.WriteCommandsPrePass(commandBuffer, viewport, frameIndex);
+			GenericMeshRenderer.WriteCommandsPrePass(commandBuffer, viewport, frameIndex);
+			SplineRenderer.WriteCommandsPrePass(commandBuffer, viewport, frameIndex);
+
+			if (Program.Instance.SuperMeshRenderSystem is { } meshes)
+			{
+				meshes.SetCamMatrices(camera.View, camera.Projection);
+				meshes.RenderOpaquePrePass(viewport, commandBuffer);
+			}
+			terrain?.RenderClutterDepthNormalPrePass(commandBuffer, viewport, frameIndex);
 		}
 
 		internal void ReleaseWhenIdle()
@@ -131,31 +193,31 @@ namespace KSA.XR.RenderPasses
 
 		internal void Clear()
 		{
-			if (eyes is { } pair)
-			{
-				pair.Left.Dispose();
-				pair.Right.Dispose();
-			}
+			var released = eyes;
 			eyes = null;
 			renderer = null;
 			owner = null;
 			template = null;
 			preparedFrame = null;
 			failed = false;
+			if (released is { } pair)
+			{
+				try { pair.Left.Dispose(); }
+				finally { pair.Right.Dispose(); }
+			}
 		}
 	}
 
-	internal static class OpaquePartPrepassPatches
+	internal static class OpaquePrepassPatches
 	{
 		internal static bool Installed { get; private set; }
-		internal static bool Enabled => Installed && ModInit.ui?.RecordOpaquePartPrepass == true;
 
 		internal static bool Install()
 		{
-			var harmony = new Harmony("KSA_XR.opaquePartPrepass");
+			var harmony = new Harmony("KSA_XR.opaquePrepass");
 			try
 			{
-				RuntimeHelpers.RunClassConstructor(typeof(OpaquePartPrepass.Native).TypeHandle);
+				RuntimeHelpers.RunClassConstructor(typeof(OpaquePrepass.Native).TypeHandle);
 				var render = AccessTools.DeclaredMethod(typeof(Program), "RenderViewport", [typeof(CommandBuffer), typeof(IViewport), typeof(int)])
 					?? throw new MissingMethodException(typeof(Program).FullName, "RenderViewport");
 				harmony.Patch(render, transpiler: Hook(nameof(InsertPrepass)));
@@ -165,18 +227,18 @@ namespace KSA.XR.RenderPasses
 			catch (Exception error)
 			{
 				harmony.UnpatchAll(harmony.Id);
-				Logger.error($"XR opaque part prepass patches could not be installed. {error}");
+				Logger.error($"XR opaque prepass patches could not be installed. {error}");
 				return Installed = false;
 			}
 		}
 
-		private static HarmonyMethod Hook(string name) => new(AccessTools.DeclaredMethod(typeof(OpaquePartPrepassPatches), name));
+		private static HarmonyMethod Hook(string name) => new(AccessTools.DeclaredMethod(typeof(OpaquePrepassPatches), name));
 
-		private static void Release(PrePassRenderer __instance) => ModInit.openxr?.PartPrepass.Release(__instance);
+		private static void Release(PrePassRenderer __instance) => ModInit.openxr?.ScenePrepass.Release(__instance);
 
 		private static void Record(CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
 		{
-			if (Enabled && ModInit.openxr is { } xr) xr.PartPrepass.Record(xr, commandBuffer, viewport, frameIndex);
+			if (AmbientOcclusionPatches.Installed && ModInit.openxr is { } xr) xr.ScenePrepass.Record(xr, commandBuffer, viewport, frameIndex);
 		}
 
 		private static IEnumerable<CodeInstruction> InsertPrepass(IEnumerable<CodeInstruction> instructions)
@@ -197,7 +259,7 @@ namespace KSA.XR.RenderPasses
 			codes[index].labels.Clear();
 			codes[index].blocks.Clear();
 			codes.InsertRange(index, [first, new(OpCodes.Ldarg_2), new(OpCodes.Ldarg_3),
-				new(OpCodes.Call, AccessTools.DeclaredMethod(typeof(OpaquePartPrepassPatches), nameof(Record)))]);
+				new(OpCodes.Call, AccessTools.DeclaredMethod(typeof(OpaquePrepassPatches), nameof(Record)))]);
 			return codes;
 		}
 	}

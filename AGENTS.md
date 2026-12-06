@@ -39,12 +39,13 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `XrControllerScene.cs` imports meshes and materials and submits the controller scene. `ControllerTextures.cs` loads embedded Basis/KTX2 textures alongside the game's PNG/JPEG loader.
   - `ControllerSkinning.cs` imports rigid skin parts into joint bind space and retains joint associations for later animation.
 - `Sources/KSA.XR/RenderPasses/` contains XR integrations for KSA's render passes in `KSA.XR.RenderPasses`.
+  - `AmbientOcclusionPass.cs` runs KSA's CACAO with per-eye resources and routes the existing forward shaders to each eye's output. [Ambient occlusion](docs/render-path-differences.md#opaque-prepass-and-ambient-occlusion)
   - `BloomPass.cs` runs KSA's scene-wide Kawase bloom on each eye's resolved HDR color before tone mapping. [Scene-wide bloom](docs/render-path-differences.md#scene-wide-bloom)
   - `ExhaustPass.cs` reuses KSA's prepared nozzle plumes and records the native exhaust effect with per-eye resources. [Engine exhaust](docs/render-path-differences.md#engine-exhaust)
   - `GizmoPassPatches.cs` sizes KSA's shared gizmo color and depth attachments for every registered gizmo view. [Gizmo attachments](docs/offscreen-stereo.md#eye-resolution)
   - `GlassPass.cs` records KSA's raster glass draw with the eye attachments and secondary lighting after transparency preparation. [Rasterized part and canopy glass](docs/render-path-differences.md#rasterized-part-and-canopy-glass)
   - `OceanPass.cs` records the native ocean surface with per-eye depth and refraction inputs and wave data shared between the eyes. [Ocean](docs/render-path-differences.md#ocean)
-  - `OpaquePartPrepass.cs` records native opaque part depth, normals, and roughness into separate eye-sized attachments behind a debug window checkbox. [Opaque part prepass](docs/render-path-differences.md#opaque-part-prepass)
+  - `OpaquePrepass.cs` records the native opaque scene into eye-sized depth, normal, and roughness attachments for ambient occlusion. [Opaque prepass](docs/render-path-differences.md#opaque-prepass-and-ambient-occlusion)
   - `ParticlePass.cs` draws native mesh and billboard particles using eye depth and camera matrices rebased to the desktop particle origin. [Raster particles](docs/render-path-differences.md#raster-particles)
   - `RingPass.cs` routes the native ring disk and dust draws to the eye targets within KSA's transparency pass. [Planetary rings](docs/render-path-differences.md#planetary-rings)
   - `SunMeshPass.cs` queues the native close-up Sun mesh in each eye's opaque pass using that camera's position and the native distance cutoff. [Close-up Sun mesh](docs/render-path-differences.md#close-up-sun-mesh)

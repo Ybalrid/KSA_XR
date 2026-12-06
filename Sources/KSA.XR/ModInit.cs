@@ -39,6 +39,7 @@ namespace KSA.XR
 		{
 			harmony.PatchAll(typeof(ModInit).Assembly);
 			bool eyeOrder = EyeRenderOrderPatches.Install();
+			bool opaquePrepass = OpaquePrepassPatches.Install();
 			return
 			[
 				("Engine exhaust", ExhaustPassPatches.Install()),
@@ -49,7 +50,8 @@ namespace KSA.XR
 				("Scene-wide bloom", BloomPassPatches.Install()),
 				("Raster glass", GlassPassPatches.Install()),
 				("Close-up Sun mesh", SunMeshPassPatches.Install()),
-				("Opaque part prepass", OpaquePartPrepassPatches.Install()),
+				("Opaque prepass", opaquePrepass),
+				("Ambient occlusion", opaquePrepass && AmbientOcclusionPatches.Install()),
 				("Eye render order", eyeOrder),
 				("Sun shadows", eyeOrder && SunShadowPassPatches.Install()),
 				("Raster particles", eyeOrder && ParticlePassPatches.Install())

@@ -1,7 +1,6 @@
 ﻿using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using HarmonyLib;
-using KSA.XR.RenderPasses;
 using KSA.XR.Runtime.Extensions;
 
 namespace KSA.XR
@@ -108,7 +107,6 @@ namespace KSA.XR
 		}
 
 		public bool DisableSymetricFOV = false;
-		internal bool RecordOpaquePartPrepass;
 		bool XrSessionStarted = false;
 		float renderBufferResoltuionScale = 1f;
 
@@ -188,9 +186,6 @@ namespace KSA.XR
 						}
 
 						ImGui.Checkbox("Force runtime FoV using cropped eye images", ref DisableSymetricFOV);
-						if (XrSessionStarted && OpaquePartPrepassPatches.Installed &&
-							ImGui.Checkbox("Record XR opaque part prepass", ref RecordOpaquePartPrepass) && !RecordOpaquePartPrepass)
-							xr.PartPrepass.ReleaseWhenIdle();
 					}
 				}
 				else
