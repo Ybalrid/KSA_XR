@@ -17,11 +17,11 @@ Both paths draw planetary terrain and ground clutter, vessels, the star field, a
 | [Sun shadows](#sun-shadows) | Terrain and vessel shadows are visible in the headset. Both eyes sample the desktop maps with per-eye transforms. | Extending coverage beyond the desktop frusta requires changes to how KSA fits the shadow maps. |
 | [Rasterized part and canopy glass](#rasterized-part-and-canopy-glass) | Raster glass was visible in the headset. | Check stereo alignment and depth occlusion in exterior view and IVA with MSAA enabled and disabled. |
 | [IVA interiors and ray-traced lighting](#ray-traced-iva-lighting) | Opaque interiors use the native secondary raster pass. | **High.** Ray-traced lighting and reflections need per-eye prepass, tracing, filtering, and raster shading resources. |
-| Full scene prepass and ambient occlusion | XR has a clutter depth prepass and receives the dummy AO descriptor set. | **High.** Desktop AO needs full-scene depth and normals and uses a shared set of working images. |
+| [Opaque part prepass and ambient occlusion](#opaque-part-prepass) | The opt-in part prepass ran through exterior view, IVA, and a desktop resize in the headset test. It prepares per-eye depth, normals, and roughness. | Add terrain and other opaque geometry, then give AO per-eye inputs, working images, and sampling bindings. |
 | Screen-space cloud shadows and clustered local lights | XR uses per-view forward lights. | **High.** The desktop cloud shadow and clustered lighting passes need per-view depth, light data, and sampling bindings. |
 | Planet transparency MSAA resolve | The secondary atmospheric path composites into its resolved scene target. | **Moderate to high.** The desktop uses dedicated color and transmittance targets across atmosphere and exhaust, then resolves them before glass. |
 | [Scene-wide bloom](#scene-wide-bloom) | KSA's bloom was visible in the headset. | Check window resize and headset pause and resume. |
-| [Close-up Sun mesh](#close-up-sun-mesh) | Each eye queues the native mesh within KSA's distance cutoff. | Check the transition to the detailed Sun surface in the headset. |
+| [Close-up Sun mesh](#close-up-sun-mesh) | The close-up surface rendered correctly in the headset after the viewport fix. | — |
 | Selected-part highlight | Desktop only. | **Moderate.** `PartSelectedRenderer` uses a window-sized mask and main-target descriptors. Each eye needs a mask rendered from its own camera. |
 | Optional scene debug geometry | Desktop debug spheres, lines, and exhaust wireframes use separate draws. | **Small to moderate.** `GizmosRenderer.Render` takes a viewport and needs compatible draw data and an opaque draw slot. Exhaust wireframes also depend on plume camera data. |
 
@@ -109,7 +109,7 @@ The hook preserves the scale KSA prepared for the shared mesh. It replaces the t
 
 The initial headset test showed the Sun toward the upper-left. KSA's stock Sun pipeline uses the desktop swapchain viewport and scissor at pipeline creation. A centered draw in a 1920 × 1200 viewport lands at roughly 36% across and 23% down a 2644 × 2644 eye image. XR enables dynamic viewport and scissor when KSA creates the Sun pipeline. It calls `Program.SetViewport` immediately before the Sun draw so the active view's state is set after any earlier static pipeline bind. [Vulkan dynamic state lifetime](https://docs.vulkan.org/guide/latest/dynamic_state.html#dynamic-state-lifetime)
 
-On KSA build 2026.11.25.5949, the headless probe read back both native opaque mesh buckets and verified the eye-specific positions, native scale and distance cutoff. It also checked the Vulkan pipeline flags and captured viewport and scissor commands for a 1920 × 1200 desktop and eyes at 2644 × 2644 and 1280 × 1000. Compare the surface and its transition from the distant Sun in the headset and desktop window.
+On KSA build 2026.11.25.5949, the headless probe read back both native opaque mesh buckets and verified the eye-specific positions, native scale and distance cutoff. It also checked the Vulkan pipeline flags and captured viewport and scissor commands for a 1920 × 1200 desktop and eyes at 2644 × 2644 and 1280 × 1000. The follow-up headset test confirmed the Sun mesh rendered correctly with dynamic viewport and scissor.
 
 ## Sun shadows
 
@@ -163,6 +163,20 @@ The glass draw uses each eye's native forward lights and secondary cascade bindi
 
 Harmony installation passed on build 2026.11.25.5949. Headless checks covered single-sample and 4× MSAA draw routing, unequal eye extents, and desktop lighting bindings. The initial headset test confirmed that the glass was visible.
 
+## Opaque part prepass
+
+**Record XR opaque part prepass** in the OpenXR Debug Window enables this stage. KSA draws the native static and dynamic opaque part batches on the eye's graphics command buffer just before the secondary terrain depth gate. It uses each eye's shader slot and current game resource frame. The pass prepares inputs for later lighting while the existing forward path produces the submitted color. [Opaque part prepass](../Sources/KSA.XR/RenderPasses/OpaquePartPrepass.cs)
+
+KSA's `PrePassData.Build` allocates at the desktop extent. XR instead creates a separate `MultiRenderTarget` at each eye's actual size with the native pipeline's normal, roughness, and depth formats and sample count. KSA's `MultiRenderTarget` derives the render area from those images and sets up resolves and image barriers. The part pipelines use dynamic viewport and scissor, set in `WriteCommands` from `RenderedViewport.Size`. The targets survive an ordinary headset pause and are released when the checkbox is cleared or the session or renderer is destroyed. [Vulkan render area](https://docs.vulkan.org/refpages/latest/refpages/source/VkRenderingInfo.html) · [Vulkan dynamic state lifetime](https://docs.vulkan.org/guide/latest/dynamic_state.html#dynamic-state-lifetime)
+
+The headless command capture checked eye sizes of 2644 × 2644 and 1280 × 1000 against a 1920 × 1200 desktop. The render area, attachments, viewport, and scissor each followed their own eye at 1× and 4× MSAA. The 4× resolves had the same extents as their respective source images.
+
+With the checkbox enabled and CMAA2 selected, the desktop and headset kept updating in exterior view and IVA before and after the desktop window resized from 1920 × 1200 to 974 × 1220. This run establishes the single-sample prepass as the baseline for the next lighting work. The contents of the `XR Left opaque part prepass` and `XR Right opaque part prepass` attachments can be checked in a later GPU capture.
+
+For AO, the part buffers are one input to the eventual full opaque scene prepass. In the current game build, the viewport-aware AO binding returns the dummy set for secondary views, while the opaque part color draw uses the parameterless binding and can inherit the desktop AO texture. The eye AO integration will need to route both bindings to per-eye outputs.
+
+Pass-level profiling is deferred until the missing scene effects are in place.
+
 ## IVA interiors
 
 The reported missing opaque cockpit meshes trace back to instance preparation in build 2026.11.25.5949. KSA's `ViewportEx.RendersInterior` returns true for either `CameraMode.IVA` or `ViewportStateFlags.InsideVehicle`. The desktop enters IVA by setting its camera mode. The old XR setup copied only the state bit, so the two eyes retained their secondary camera modes with the bit clear. KSA then skipped `Internal` meshes while composing the eye instances.
@@ -181,7 +195,7 @@ The native mesh acceleration structures, materials and scene light data are cand
 
 `PrePassData.Build` uses the window extent, `PrePassRenderer.Render` stamps the desktop UI mask, and `RaytracingRenderer.UpdateRenderData` prepares ray-traced raster draw data only for `MainViewport`. The output allocation, bindings and denoising also use desktop resources. A stereo implementation needs viewport-sized prepass targets, view-specific ray-traced part draws and separate image bindings that stay valid through submission. Setting `UseRaytracing` on an eye also changes instance routing away from the regular opaque draw. Switch that routing only once the eye prepass, tracing and color draws are ready. [Vulkan descriptor update rules](https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html)
 
-Start with opaque cockpit direct and indirect lighting at a reduced ray resolution in the existing eye renders. Record them after KSA has built the current desktop IVA TLAS and before shading the eye cockpit. Ensure this order even when Sun shadow maps are unavailable. Measure tracing and filtering time and check lighting alignment during head movement. Add opaque reflections and the separate glass prepass and reflection draw after validating that path. This approach targets games started with native IVA ray tracing active on supported hardware.
+Start with opaque cockpit direct and indirect lighting at a reduced ray resolution in the existing eye renders. Record them after KSA has built the current desktop IVA TLAS and before shading the eye cockpit. Ensure this order even when Sun shadow maps are unavailable. Check lighting alignment during head movement. Add opaque reflections and the separate glass prepass and reflection draw after validating that path. This approach targets games started with native IVA ray tracing active on supported hardware.
 
 ## Color submitted to OpenXR
 

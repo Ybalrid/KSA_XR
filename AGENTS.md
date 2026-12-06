@@ -44,6 +44,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `GizmoPassPatches.cs` sizes KSA's shared gizmo color and depth attachments for every registered gizmo view. [Gizmo attachments](docs/offscreen-stereo.md#eye-resolution)
   - `GlassPass.cs` records KSA's raster glass draw with the eye attachments and secondary lighting after transparency preparation. [Rasterized part and canopy glass](docs/render-path-differences.md#rasterized-part-and-canopy-glass)
   - `OceanPass.cs` records the native ocean surface with per-eye depth and refraction inputs and wave data shared between the eyes. [Ocean](docs/render-path-differences.md#ocean)
+  - `OpaquePartPrepass.cs` records native opaque part depth, normals, and roughness into separate eye-sized attachments behind a debug window checkbox. [Opaque part prepass](docs/render-path-differences.md#opaque-part-prepass)
   - `ParticlePass.cs` draws native mesh and billboard particles using eye depth and camera matrices rebased to the desktop particle origin. [Raster particles](docs/render-path-differences.md#raster-particles)
   - `RingPass.cs` routes the native ring disk and dust draws to the eye targets within KSA's transparency pass. [Planetary rings](docs/render-path-differences.md#planetary-rings)
   - `SunMeshPass.cs` queues the native close-up Sun mesh in each eye's opaque pass using that camera's position and the native distance cutoff. [Close-up Sun mesh](docs/render-path-differences.md#close-up-sun-mesh)

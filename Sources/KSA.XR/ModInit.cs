@@ -49,6 +49,7 @@ namespace KSA.XR
 				("Scene-wide bloom", BloomPassPatches.Install()),
 				("Raster glass", GlassPassPatches.Install()),
 				("Close-up Sun mesh", SunMeshPassPatches.Install()),
+				("Opaque part prepass", OpaquePartPrepassPatches.Install()),
 				("Eye render order", eyeOrder),
 				("Sun shadows", eyeOrder && SunShadowPassPatches.Install()),
 				("Raster particles", eyeOrder && ParticlePassPatches.Install())
