@@ -45,6 +45,7 @@ namespace KSA.XR
 				("Ocean", OceanPassPatches.Install()),
 				("Planetary rings", RingPassPatches.Install()),
 				("Explosion volumes", ExplosionPassPatches.Install()),
+				("Scene-wide bloom", BloomPassPatches.Install()),
 				("Eye render order", eyeOrder),
 				("Sun shadows", eyeOrder && SunShadowPassPatches.Install()),
 				("Raster particles", eyeOrder && ParticlePassPatches.Install())

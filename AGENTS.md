@@ -39,6 +39,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `XrControllerScene.cs` imports meshes and materials and submits the controller scene. `ControllerTextures.cs` loads embedded Basis/KTX2 textures alongside the game's PNG/JPEG loader.
   - `ControllerSkinning.cs` imports rigid skin parts into joint bind space and retains joint associations for later animation.
 - `Sources/KSA.XR/RenderPasses/` contains XR integrations for KSA's render passes in `KSA.XR.RenderPasses`.
+  - `BloomPass.cs` runs KSA's scene-wide Kawase bloom on each eye's resolved HDR color before tone mapping. [Scene-wide bloom](docs/render-path-differences.md#scene-wide-bloom)
   - `ExhaustPass.cs` reuses KSA's prepared nozzle plumes and records the native exhaust effect with per-eye resources. [Engine exhaust](docs/render-path-differences.md#engine-exhaust)
   - `ExplosionPass.cs` feeds KSA's simulated fireballs and smoke to the native cloud pass with independent per-eye volume uploads and motion history. [Explosion volumes](docs/render-path-differences.md#explosion-volumes)
   - `GizmoPassPatches.cs` sizes KSA's shared gizmo color and depth attachments for every registered gizmo view. [Gizmo attachments](docs/offscreen-stereo.md#eye-resolution)

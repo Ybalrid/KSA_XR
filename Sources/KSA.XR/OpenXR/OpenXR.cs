@@ -1201,6 +1201,7 @@ namespace KSA.XR
 				Ocean.Clear();
 				Rings.Clear();
 				Explosions.Clear();
+				SceneBloom.Clear();
 				Particles.Clear();
 				SunShadows.Clear();
 				//Cleanup all our Vulkan objects, if allocated
@@ -1253,7 +1254,7 @@ namespace KSA.XR
 		public void Quit()
 		{
 			if (vkDevice != null && (eyeCompositeTransferImage != null || EngineExhaust.HasResources || Ocean.HasResources ||
-				Rings.HasResources || Explosions.HasResources || Particles.HasResources || SunShadows.HasResources))
+				Rings.HasResources || Explosions.HasResources || SceneBloom.HasResources || Particles.HasResources || SunShadows.HasResources))
 			{
 				vkDevice.WaitIdle();
 				ClearEyeTransferImage();
@@ -1261,6 +1262,7 @@ namespace KSA.XR
 				Ocean.Clear();
 				Rings.Clear();
 				Explosions.Clear();
+				SceneBloom.Clear();
 				Particles.Clear();
 				SunShadows.Clear();
 			}

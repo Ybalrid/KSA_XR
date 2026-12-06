@@ -20,7 +20,7 @@ Both paths draw planetary terrain and ground clutter, vessels, the star field, a
 | Full scene prepass and ambient occlusion | XR has a clutter depth prepass and receives the dummy AO descriptor set. | **High.** Desktop AO needs full-scene depth and normals and uses a shared set of working images. |
 | Screen-space cloud shadows and clustered local lights | XR uses per-view forward lights. | **High.** The desktop cloud shadow and clustered lighting passes need per-view depth, light data, and sampling bindings. |
 | Planet transparency MSAA resolve | The secondary atmospheric path composites into its resolved scene target. | **Moderate to high.** The desktop uses dedicated color and transmittance targets across atmosphere and exhaust, then resolves them before glass. |
-| Scene-wide bloom | The Sun has its own bloom pass in both views. | **Moderate.** `OverallBloomRenderer` needs blur images and bindings sized for each eye. |
+| [Scene-wide bloom](#scene-wide-bloom) | KSA's bloom was visible in the headset. | Check window resize and headset pause and resume. |
 | Dedicated close-up Sun mesh | Desktop only. | **Small to moderate.** The native draw accepts a mesh view. Its distance check and camera-relative transform currently use `MainViewport`. |
 | Selected-part highlight | Desktop only. | **Moderate.** `PartSelectedRenderer` uses a window-sized mask and main-target descriptors. Each eye needs a mask rendered from its own camera. |
 | Optional scene debug geometry | Desktop debug spheres, lines, and exhaust wireframes use separate draws. | **Small to moderate.** `GizmosRenderer.Render` takes a viewport and needs compatible draw data and an opaque draw slot. Exhaust wireframes also depend on plume camera data. |
@@ -100,6 +100,16 @@ The terrain and cascade textures, samplers and bias values come from the normal 
 Each frame still draws the stock Sun maps once. Coverage follows the desktop shadow frusta. A wide headset field of view or a large head turn can expose edges of those maps. The cascade shader also chooses its split from the eye's view depth, so head rotation can change which desktop cascade it tries to sample. Screen-space cloud shadows, local light shadows and volumetric trail shadows still need their own work.
 
 The headless probe on KSA 2026.11.25.5949 checked hook order, matching light-space coordinates for both eyes, separate uniform slots, and restoration of the native bindings after a simulated draw failure. The headset test confirmed that Sun shadows are visible and their coverage follows the desktop view. That coverage was acceptable for the first pass.
+
+## Scene-wide bloom
+
+In `RenderGame`, the exhaust is already in the resolved HDR scene when `OverallBloomRenderer.Render` runs. Threshold Bloom spreads bright features such as hot nozzle plumes into surrounding pixels. Global Bloom applies the scene-wide blur. Both settings use KSA's Kawase compute shaders, with threshold bloom first when both are enabled.
+
+The XR hook runs just after `ResolveAttachments` in `RenderViewport`. The input includes exhaust, mesh translucency, particles, and any orbit lines or gizmos drawn before that resolve. KSA draws the map grid and radiation belts afterward. The native bloom shaders composite into `OffscreenTarget.ColorImage`, which then feeds the eye's anti-aliasing and tone mapping. Both XR color sources pick up the bloom. Each dispatch runs outside a rendering scope and uses KSA's tracked storage-image barriers. [Bloom hooks](../Sources/KSA.XR/RenderPasses/BloomPass.cs) · [Vulkan compute dispatch scope](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatch.html)
+
+Each enabled mode allocates a native blur pyramid for each eye. KSA's allocation, dispatch sizes, and blur uniforms use that eye's extent in place of the desktop extent. The eye renderers borrow the desktop bloom sampler and copy its current Kawase settings. Each eye uploads only to the acquired KSA resource frame. With the native six-pass setup and 100-pixel height limit, a 2644 × 2644 eye uses about 9 MiB of packed HDR scratch images per mode, before allocation overhead. The scene image comes from the existing viewport lease.
+
+Bloom resources survive headset pauses and follow the color image generation. KSA's renderer rebuild and disposal hooks release the eye renderers after GPU idle. Explicit XR teardown also releases them. The headless probe checked hook order, unequal eye sizes, the graphics switches and the acquired uniform slot. The headset test confirmed visible bloom. Window resize and headset pause and resume still need targeted checks.
 
 ## Resource lifetime
 
