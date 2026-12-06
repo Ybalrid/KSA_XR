@@ -15,7 +15,7 @@ Both paths draw planetary terrain and ground clutter, vessels, the star field, a
 | [Ocean](#ocean) | XR draws the surface with per-eye refraction. The surface looked correct offshore and at the shoreline. | The underwater composite is a separate pass after scene resolve. |
 | [Planetary rings](#planetary-rings) | XR draws the disk and dust. Saturn's rings matched the desktop view in the headset. | Nearby rock meshes and impostors need culling outputs sized and bounded for the eye frusta. |
 | [Sun shadows](#sun-shadows) | Terrain and vessel shadows are visible in the headset. Both eyes sample the desktop maps with per-eye transforms. | Extending coverage beyond the desktop frusta requires changes to how KSA fits the shadow maps. |
-| [Rasterized part and canopy glass](#iva-interiors) | Desktop only. | **Moderate.** KSA already prepares glass instances per view. The eye draw needs compatible lighting bindings, attachments, and MSAA resolve ordering. |
+| [Rasterized part and canopy glass](#rasterized-part-and-canopy-glass) | Raster glass was visible in the headset. | Check stereo alignment and depth occlusion in exterior view and IVA with MSAA enabled and disabled. |
 | [IVA interiors and ray-traced lighting](#ray-traced-iva-lighting) | Opaque interiors use the native secondary raster pass. | **High.** Ray-traced lighting and reflections need per-eye prepass, tracing, filtering, and raster shading resources. |
 | Full scene prepass and ambient occlusion | XR has a clutter depth prepass and receives the dummy AO descriptor set. | **High.** Desktop AO needs full-scene depth and normals and uses a shared set of working images. |
 | Screen-space cloud shadows and clustered local lights | XR uses per-view forward lights. | **High.** The desktop cloud shadow and clustered lighting passes need per-view depth, light data, and sampling bindings. |
@@ -115,7 +115,7 @@ The headless probe on KSA 2026.11.25.5949 checked hook order, matching light-spa
 
 In `RenderGame`, the exhaust is already in the resolved HDR scene when `OverallBloomRenderer.Render` runs. Threshold Bloom spreads bright features such as hot nozzle plumes into surrounding pixels. Global Bloom applies the scene-wide blur. Both settings use KSA's Kawase compute shaders, with threshold bloom first when both are enabled.
 
-The XR hook runs just after `ResolveAttachments` in `RenderViewport`. The input includes exhaust, mesh translucency, particles, and any orbit lines or gizmos drawn before that resolve. KSA draws the map grid and radiation belts afterward. The native bloom shaders composite into `OffscreenTarget.ColorImage`, which then feeds the eye's anti-aliasing and tone mapping. Both XR color sources pick up the bloom. Each dispatch runs outside a rendering scope and uses KSA's tracked storage-image barriers. [Bloom hooks](../Sources/KSA.XR/RenderPasses/BloomPass.cs) · [Vulkan compute dispatch scope](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatch.html)
+The XR hook runs just after `ResolveAttachments` in `RenderViewport`. The input includes exhaust, raster glass, mesh translucency, particles, and any orbit lines or gizmos drawn before that resolve. KSA draws the map grid and radiation belts afterward. The native bloom shaders composite into `OffscreenTarget.ColorImage`, which then feeds the eye's anti-aliasing and tone mapping. Both XR color sources pick up the bloom. Each dispatch runs outside a rendering scope and uses KSA's tracked storage-image barriers. [Bloom hooks](../Sources/KSA.XR/RenderPasses/BloomPass.cs) · [Vulkan compute dispatch scope](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatch.html)
 
 Each enabled mode allocates a native blur pyramid for each eye. KSA's allocation, dispatch sizes, and blur uniforms use that eye's extent in place of the desktop extent. The eye renderers borrow the desktop bloom sampler and copy its current Kawase settings. Each eye uploads only to the acquired KSA resource frame. With the native six-pass setup and 100-pixel height limit, a 2644 × 2644 eye uses about 9 MiB of packed HDR scratch images per mode, before allocation overhead. The scene image comes from the existing viewport lease.
 
@@ -129,7 +129,7 @@ Keep the game update and shared simulation inputs once per frame. Add view-depen
 
 A Harmony hook can still match after KSA changes a pass's inputs or its place in the frame. The gizmo startup fault came from an existing draw using window-sized attachments at eye resolution. Method signatures alone would miss that change in assumptions. [Gizmo investigation](offscreen-stereo.md#verification)
 
-Taking the secondary composite image depends on KSA's viewport output contract. Adding ordinary glass also depends on where the draw is inserted, with KSA already preparing the per-view instances. Ocean, exhaust, trails, and lighting depend on more private state, including descriptor bindings, scratch allocation, and frame order. Each of those dependencies adds work when the renderer changes.
+Taking the secondary composite image depends on KSA's viewport output contract. Raster glass relies on the native per-view instance preparation, the transparency attachment setup, and compatible lighting layouts. Ocean, exhaust, trails, and lighting depend on more private state, including descriptor bindings, scratch allocation, and frame order. Each of those dependencies adds work when the renderer changes.
 
 The native secondary path provides a usable baseline. Adding effects independently would let the mod retain that baseline if a compatibility check fails before an optional pass records Vulkan commands. A KSA-owned full-quality offscreen viewport would let the game manage those pass dependencies directly.
 
@@ -143,6 +143,16 @@ The original stereo path anchored the headset to `BaseCamera` even when the desk
 
 The headless probe verified both eye poses and the controller anchor rotation on entry to map mode and return to orbit mode. The map switch also worked in the headset.
 
+## Rasterized part and canopy glass
+
+KSA prepares the glass instance and indirect draw buffers for each visible viewport during `UpdateRenderingResources`. The desktop calls `PartModelGlass.Shared.WriteCommandsColor` after preparing the transparency attachments. XR inserts that same draw in `RenderViewport`, at the join between KSA's MSAA color restore and single-sample color transition. It draws before mesh translucency and the final resolve. The hook skips eyes with empty glass batches. [Glass hook](../Sources/KSA.XR/RenderPasses/GlassPass.cs)
+
+The native pipeline is built from the desktop offscreen target. The hook checks attachment formats, sample counts, and the eye render extent. It transitions the eye's active depth attachment, including multisampled depth when enabled. The native glass scope loads and stores the existing eye color and depth. The following mesh translucency pass synchronizes both attachments before loading them. The added GPU work is one glass draw scope per eye with a nonempty glass batch. [Vulkan dynamic rendering requirements](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdBeginRendering.html) · [Vulkan draw compatibility](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDrawIndexedIndirect.html)
+
+The glass draw uses each eye's native forward lights and secondary cascade binding. The shared Sun shadow pass supplies the rebased cascade data when current desktop maps are available. The eyes keep their raster glass instances in IVA even when the desktop uses ray-traced reflections.
+
+Harmony installation passed on build 2026.11.25.5949. Headless checks covered single-sample and 4× MSAA draw routing, unequal eye extents, and desktop lighting bindings. The initial headset test confirmed that the glass was visible.
+
 ## IVA interiors
 
 The reported missing opaque cockpit meshes trace back to instance preparation in build 2026.11.25.5949. KSA's `ViewportEx.RendersInterior` returns true for either `CameraMode.IVA` or `ViewportStateFlags.InsideVehicle`. The desktop enters IVA by setting its camera mode. The old XR setup copied only the state bit, so the two eyes retained their secondary camera modes with the bit clear. KSA then skipped `Internal` meshes while composing the eye instances.
@@ -150,8 +160,6 @@ The reported missing opaque cockpit meshes trace back to instance preparation in
 `PartTreeRenderData.Compose` checks this predicate before adding interior models to the per-view instance batches. Both `RenderViewport` and `RenderGame` call `PartModelRenderer.ColorData.WriteCommands` to draw those batches. The stock medium capsule shell, interior hatches, and cockpit props are marked `Internal` and `RayTracing=Enabled` in `CoreIVASpaceAAssets.xml` and `CoreIVAPropAAssets.xml`. These models have the native raster path when the viewport has no `UseRaytracing` flag. The capsule also has a `ShadowProxy` model, which the raster path skips.
 
 XR sets each eye's `InsideVehicle` bit from `anchorViewport.RendersInterior()` during camera preparation. The headless probe confirmed both eyes request interiors on entry to IVA and clear the bit on exit. The cockpit draw still needs a headset check. [Eye camera preparation](../Sources/KSA.XR/OpenXR/XrViewports.cs#L105)
-
-Glass is separate. `RenderGame` calls `PartModelGlass.Shared.WriteCommandsColor` in translucency after the main transparency resolve. `RenderViewport` omits this call. The native glass method uses per-viewport instance data and attachments and binds lighting through the main lighting entry point. Drawing glass in XR also requires checking those bindings and the color/depth attachment and resolve sequence with MSAA enabled and disabled.
 
 ### Ray-traced IVA lighting
 

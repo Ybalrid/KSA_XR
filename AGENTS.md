@@ -42,6 +42,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `BloomPass.cs` runs KSA's scene-wide Kawase bloom on each eye's resolved HDR color before tone mapping. [Scene-wide bloom](docs/render-path-differences.md#scene-wide-bloom)
   - `ExhaustPass.cs` reuses KSA's prepared nozzle plumes and records the native exhaust effect with per-eye resources. [Engine exhaust](docs/render-path-differences.md#engine-exhaust)
   - `GizmoPassPatches.cs` sizes KSA's shared gizmo color and depth attachments for every registered gizmo view. [Gizmo attachments](docs/offscreen-stereo.md#eye-resolution)
+  - `GlassPass.cs` records KSA's raster glass draw with the eye attachments and secondary lighting after transparency preparation. [Rasterized part and canopy glass](docs/render-path-differences.md#rasterized-part-and-canopy-glass)
   - `OceanPass.cs` records the native ocean surface with per-eye depth and refraction inputs and wave data shared between the eyes. [Ocean](docs/render-path-differences.md#ocean)
   - `ParticlePass.cs` draws native mesh and billboard particles using eye depth and camera matrices rebased to the desktop particle origin. [Raster particles](docs/render-path-differences.md#raster-particles)
   - `RingPass.cs` routes the native ring disk and dust draws to the eye targets within KSA's transparency pass. [Planetary rings](docs/render-path-differences.md#planetary-rings)

@@ -47,6 +47,7 @@ namespace KSA.XR
 				("Volumetric trails and explosions", VolumetricTrailPassPatches.Install()),
 				("Trail shadows", eyeOrder && VolumetricTrailPassPatches.Installed && TrailShadowPassPatches.Install()),
 				("Scene-wide bloom", BloomPassPatches.Install()),
+				("Raster glass", GlassPassPatches.Install()),
 				("Eye render order", eyeOrder),
 				("Sun shadows", eyeOrder && SunShadowPassPatches.Install()),
 				("Raster particles", eyeOrder && ParticlePassPatches.Install())
