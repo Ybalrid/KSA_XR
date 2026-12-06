@@ -18,6 +18,10 @@ Note: the above may not apply to the released build, as it may be required to bu
 
 ## Installation
 
+The easiest way to install the *lattest release*  of the game is to do it via the Borea mod manager. [Listing on Borea!](https://ksamodding.github.io/Borea/mod/KSA_XR/)
+
+### Manual installation
+
 - Download and install [StarMap](https://github.com/StarMapLoader/StarMap) first.
 - Download the mod ZIP from the Releases tab on GitHub. Main previews are labeled with the KSA build they target.
 - Extract the ZIP so `mod.toml` ends up at `Kitten Space Agency\Content\KSA_XR\mod.toml`.
