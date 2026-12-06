@@ -1200,7 +1200,7 @@ namespace KSA.XR
 				EngineExhaust.Clear();
 				Ocean.Clear();
 				Rings.Clear();
-				Explosions.Clear();
+				VolumetricTrails.Clear();
 				SceneBloom.Clear();
 				Particles.Clear();
 				SunShadows.Clear();
@@ -1254,14 +1254,14 @@ namespace KSA.XR
 		public void Quit()
 		{
 			if (vkDevice != null && (eyeCompositeTransferImage != null || EngineExhaust.HasResources || Ocean.HasResources ||
-				Rings.HasResources || Explosions.HasResources || SceneBloom.HasResources || Particles.HasResources || SunShadows.HasResources))
+				Rings.HasResources || VolumetricTrails.HasResources || SceneBloom.HasResources || Particles.HasResources || SunShadows.HasResources))
 			{
 				vkDevice.WaitIdle();
 				ClearEyeTransferImage();
 				EngineExhaust.Clear();
 				Ocean.Clear();
 				Rings.Clear();
-				Explosions.Clear();
+				VolumetricTrails.Clear();
 				SceneBloom.Clear();
 				Particles.Clear();
 				SunShadows.Clear();

@@ -46,7 +46,8 @@ namespace KSA.XR.Runtime
 		private static void RecordOrDefer(Program program, CommandBuffer commandBuffer, IViewport viewport, int frameIndex, ref int eyes)
 		{
 			if (ModInit.openxr is { } xr && xr.TryGetStereoEye(viewport, out int eye, out _) &&
-				(xr.SunShadows.HasSamples(Program.FrameNumber, frameIndex) || ParticlePassPatches.NeedsEyeView(program, frameIndex)))
+				(xr.SunShadows.HasSamples(Program.FrameNumber, frameIndex) || ParticlePassPatches.NeedsEyeView(program, frameIndex) ||
+					xr.VolumetricTrails.NeedsTrailShadows))
 			{
 				eyes |= 1 << eye;
 				return;
