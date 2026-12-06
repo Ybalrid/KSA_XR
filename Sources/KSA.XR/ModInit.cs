@@ -1,6 +1,7 @@
 ﻿using HarmonyLib;
 using StarMap.API;
 using KSA.XR.RenderPasses;
+using System.Reflection.Emit;
 using KSA.XR.Runtime;
 
 namespace KSA.XR
@@ -77,6 +78,39 @@ namespace KSA.XR
 		public void Unload()
 		{
 			openxr?.Quit();
+		}
+	}
+
+	// KSA disposes its borrowed Vulkan context later in Program.Dispose.
+	[HarmonyPatch(typeof(Program), nameof(Program.Dispose))]
+	internal static class RendererLifetimePatch
+	{
+		static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+		{
+			var jobSystemsType = typeof(Program).Assembly.GetType("KSA.JobSystems", throwOnError: true)!;
+			var waitAll = AccessTools.Method(jobSystemsType, "WaitAll", Type.EmptyTypes)
+				?? throw new MissingMethodException(jobSystemsType.FullName, "WaitAll()");
+			var shutdown = AccessTools.Method(typeof(RendererLifetimePatch), nameof(BeforeRendererDispose))
+				?? throw new MissingMethodException(typeof(RendererLifetimePatch).FullName, nameof(BeforeRendererDispose));
+			var result = instructions.ToList();
+			int matches = 0;
+			for (int i = 0; i < result.Count; ++i)
+			{
+				if (!result[i].Calls(waitAll)) continue;
+				result.Insert(i + 1, new CodeInstruction(OpCodes.Call, shutdown));
+				++matches;
+			}
+
+			if (matches != 1)
+				throw new InvalidOperationException($"Expected one KSA.JobSystems.WaitAll call in Program.Dispose, found {matches}.");
+
+			return result;
+		}
+
+		static void BeforeRendererDispose()
+		{
+			Logger.message("Releasing XR resources before KSA disposes its Vulkan device context.");
+			ModInit.openxr?.Quit();
 		}
 	}
 }

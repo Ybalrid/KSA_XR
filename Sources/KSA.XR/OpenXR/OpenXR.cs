@@ -358,6 +358,7 @@ namespace KSA.XR
 		public XrSession Session => session;
 
 		private bool hasSessionBegan = false;
+		private bool quitCompleted;
 		XrSpace applicationLocalSpace;
 		XrSystemId systemId = 0;
 		XrViewConfigurationType viewConfigurationType;
@@ -1254,23 +1255,35 @@ namespace KSA.XR
 
 		public void Quit()
 		{
-			if (vkDevice != null && (eyeCompositeTransferImage != null || EngineExhaust.HasResources || Ocean.HasResources ||
-				Rings.HasResources || VolumetricTrails.HasResources || SceneBloom.HasResources || Particles.HasResources ||
-				SunShadows.HasResources || ScenePrepass.HasResources))
+			if (quitCompleted) return;
+
+			bool hadSession = session.Handle != 0;
+			if (hadSession)
 			{
-				vkDevice.WaitIdle();
-				ClearEyeTransferImage();
-				EngineExhaust.Clear();
-				Ocean.Clear();
-				Rings.Clear();
-				VolumetricTrails.Clear();
-				SceneBloom.Clear();
-				Particles.Clear();
-				SunShadows.Clear();
-				ScenePrepass.Clear();
+				DestroySession();
 			}
-			xrViewports.Release();
-			ClearControllerModels();
+			else
+			{
+				if (vkDevice != null && (eyeCompositeTransferImage != null || EngineExhaust.HasResources || Ocean.HasResources ||
+					Rings.HasResources || VolumetricTrails.HasResources || SceneBloom.HasResources || Particles.HasResources ||
+					SunShadows.HasResources || ScenePrepass.HasResources))
+				{
+					vkDevice.WaitIdle();
+					ClearEyeTransferImage();
+					EngineExhaust.Clear();
+					Ocean.Clear();
+					Rings.Clear();
+					VolumetricTrails.Clear();
+					SceneBloom.Clear();
+					Particles.Clear();
+					SunShadows.Clear();
+					ScenePrepass.Clear();
+				}
+				xrViewports.Release();
+				ClearControllerModels();
+			}
+
+			quitCompleted = true;
 		}
 
 		/// <summary>
