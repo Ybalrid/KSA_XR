@@ -53,6 +53,7 @@ namespace KSA.XR
 				("Close-up Sun mesh", SunMeshPassPatches.Install()),
 				("Opaque prepass", opaquePrepass),
 				("Ambient occlusion", opaquePrepass && AmbientOcclusionPatches.Install()),
+				("Screen-space cloud shadows", opaquePrepass && eyeOrder && CloudShadowPassPatches.Install()),
 				("Eye render order", eyeOrder),
 				("Sun shadows", eyeOrder && SunShadowPassPatches.Install()),
 				("Raster particles", eyeOrder && ParticlePassPatches.Install())

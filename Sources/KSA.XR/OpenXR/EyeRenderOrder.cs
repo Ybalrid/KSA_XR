@@ -47,7 +47,7 @@ namespace KSA.XR.Runtime
 		{
 			if (ModInit.openxr is { } xr && xr.TryGetStereoEye(viewport, out int eye, out _) &&
 				(xr.SunShadows.HasSamples(Program.FrameNumber, frameIndex) || ParticlePassPatches.NeedsEyeView(program, frameIndex) ||
-					xr.VolumetricTrails.NeedsTrailShadows))
+					xr.VolumetricTrails.NeedsTrailShadows || xr.ScenePrepass.NeedsCloudShadows(viewport, eye)))
 			{
 				eyes |= 1 << eye;
 				return;

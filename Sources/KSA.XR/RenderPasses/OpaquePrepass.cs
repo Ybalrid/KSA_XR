@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Brutal.Numerics;
 using Brutal.VulkanApi;
 using HarmonyLib;
+using KSA.Atmosphere.Rendering;
 using KSA.Rendering;
 using Renderer = Core.Renderer;
 
@@ -20,45 +21,33 @@ namespace KSA.XR.RenderPasses
 					.CreateDelegate<Action<CommandBuffer, PrePassData>>();
 		}
 
-		private sealed class EyeResources : IDisposable
-		{
-			internal readonly PrePassData Prepass;
-			internal readonly AmbientOcclusionPass Occlusion;
-
-			internal EyeResources(PrePassData prepass)
-			{
-				Prepass = prepass;
-				try { Occlusion = new(prepass); }
-				catch
-				{
-					prepass.Dispose();
-					throw;
-				}
-			}
-
-			public void Dispose()
-			{
-				try { Occlusion.Dispose(); }
-				finally { Prepass.Dispose(); }
-			}
-		}
-
 		private Renderer? renderer;
 		private PrePassRenderer? owner;
 		private MultiRenderTarget? template;
-		private (EyeResources Left, EyeResources Right)? eyes;
+		private (PrePassData Left, PrePassData Right)? eyes;
+		private (AmbientOcclusionPass Left, AmbientOcclusionPass Right)? occlusion;
+		private (CloudShadowPass Left, CloudShadowPass Right)? cloudShadows;
 		private GameSettings.AmbientOcclusionQuality aoQuality;
 		private ulong? preparedFrame;
 		private bool failed;
+		private bool aoFailed;
+		private CloudShadowPass.CloudInputs? failedCloudInputs;
+		private CloudShadowPass.VolumeSample? cloudVolume;
 
 		internal bool HasResources => eyes.HasValue;
 
 		internal void Prepare(Renderer currentRenderer, IViewport? left, IViewport? right)
 		{
 			preparedFrame = null;
-			if (!GameSettings.ShowAmbientOcclusion())
+			cloudVolume = null;
+			var useAo = AmbientOcclusionPatches.Installed && GameSettings.ShowAmbientOcclusion();
+			var cloudInputs = CloudShadowPassPatches.Installed && GameSettings.ShowClouds() &&
+				GameSettings.Current.Graphics.CloudShadows != GameSettings.CloudShadows.Off && Program.Instance is { } program
+				? CloudShadowPass.FindInputs(program, left) ?? CloudShadowPass.FindInputs(program, right)
+				: null;
+			if (!useAo && cloudInputs == null)
 			{
-				if (HasResources || failed) ReleaseWhenIdle();
+				ReleaseWhenIdle();
 				return;
 			}
 
@@ -70,12 +59,11 @@ namespace KSA.XR.RenderPasses
 			var leftSize = left.Size;
 			var rightSize = right.Size;
 			var samples = source.Samples;
-			var quality = GameSettings.Current.Graphics.AmbientOcclusionQuality;
 			if (leftSize.X <= 0 || leftSize.Y <= 0 || rightSize.X <= 0 || rightSize.Y <= 0) return;
 
 			if (eyes is not { } pair || !ReferenceEquals(renderer, currentRenderer) || !ReferenceEquals(owner, currentOwner) ||
-				!ReferenceEquals(template, source) || aoQuality != quality ||
-				!Matches(pair.Left.Prepass.Target, leftSize, samples) || !Matches(pair.Right.Prepass.Target, rightSize, samples))
+				!ReferenceEquals(template, source) ||
+				!Matches(pair.Left.Target, leftSize, samples) || !Matches(pair.Right.Target, rightSize, samples))
 			{
 				try
 				{
@@ -84,41 +72,99 @@ namespace KSA.XR.RenderPasses
 					renderer = currentRenderer;
 					owner = currentOwner;
 					template = source;
-					aoQuality = quality;
 				}
 				catch (Exception error) when (error is not VkResultError { Result: VkResult.ErrorDeviceLost })
 				{
 					failed = true;
-					Logger.error($"XR prepass and ambient occlusion resources could not be prepared. {error}");
+					Logger.error($"XR opaque prepass resources could not be prepared. {error}");
 					return;
 				}
 			}
 
-			preparedFrame = Program.FrameNumber;
+			PrepareAmbientOcclusion(useAo);
+			PrepareCloudShadows(cloudInputs);
+			if (occlusion.HasValue || cloudShadows.HasValue) preparedFrame = Program.FrameNumber;
 		}
 
-		private static (EyeResources Left, EyeResources Right) CreateTargets(Renderer renderer, MultiRenderTarget source,
+		private void PrepareCloudShadows(CloudShadowPass.CloudInputs? inputs)
+		{
+			if (failedCloudInputs != inputs) failedCloudInputs = null;
+			try
+			{
+				if (cloudShadows is { } active && active.Left.Inputs != inputs)
+				{
+					renderer!.Device.WaitIdle();
+					DisposePair(ref cloudShadows);
+				}
+				if (inputs is not { } source || failedCloudInputs.HasValue || cloudShadows.HasValue || eyes is not { } pair) return;
+
+				cloudShadows = CreatePair<CloudShadowPass>(eye => new(renderer!, eye == 0 ? pair.Left : pair.Right, source));
+			}
+			catch (Exception error) when (error is not VkResultError { Result: VkResult.ErrorDeviceLost })
+			{
+				failedCloudInputs = inputs;
+				Logger.error($"XR screen-space cloud shadow resources could not be prepared. {error}");
+			}
+		}
+
+		private void PrepareAmbientOcclusion(bool enabled)
+		{
+			var quality = GameSettings.Current.Graphics.AmbientOcclusionQuality;
+			try
+			{
+				if (occlusion.HasValue && (!enabled || quality != aoQuality))
+				{
+					renderer!.Device.WaitIdle();
+					DisposePair(ref occlusion);
+				}
+				if (!enabled || quality != aoQuality) aoFailed = false;
+				if (!enabled || aoFailed || occlusion.HasValue || eyes is not { } pair) return;
+
+				aoQuality = quality;
+				occlusion = CreatePair<AmbientOcclusionPass>(eye => new(eye == 0 ? pair.Left : pair.Right));
+			}
+			catch (Exception error) when (error is not VkResultError { Result: VkResult.ErrorDeviceLost })
+			{
+				aoFailed = true;
+				Logger.error($"XR ambient occlusion resources could not be prepared. {error}");
+			}
+		}
+
+		private static (PrePassData Left, PrePassData Right) CreateTargets(Renderer renderer, MultiRenderTarget source,
 			VkSampleCountFlags samples, int2 leftSize, int2 rightSize)
 		{
 			if (source.ColorImage is not [{ } normals, { } roughness] || source.DepthImage is not { } depth)
 				throw new InvalidOperationException("KSA's opaque prepass needs normal, roughness and depth images.");
 
 			VkFormat[] formats = [normals.Format, roughness.Format];
-			var left = Create("XR Left opaque prepass", leftSize);
-			try { return (left, Create("XR Right opaque prepass", rightSize)); }
+			return CreatePair(eye => eye == 0 ? Create("XR Left opaque prepass", leftSize) : Create("XR Right opaque prepass", rightSize));
+
+			// PrePassData.Build would allocate at the window extent. Only the
+			// formats and sample count come from KSA's desktop pipeline target.
+			PrePassData Create(string name, int2 size) => new(name)
+			{
+				Target = new MultiRenderTarget(renderer, name, new VkExtent2D(size.X, size.Y), formats,
+					depth.Format, 1, samples, inPreserveMultisampleAttachments: true)
+			};
+		}
+
+		private static (T Left, T Right) CreatePair<T>(Func<int, T> create) where T : IDisposable
+		{
+			var left = create(0);
+			try { return (left, create(1)); }
 			catch
 			{
 				left.Dispose();
 				throw;
 			}
+		}
 
-			// PrePassData.Build would allocate at the window extent. Only the
-			// formats and sample count come from KSA's desktop pipeline target.
-			EyeResources Create(string name, int2 size) => new(new PrePassData(name)
-			{
-				Target = new MultiRenderTarget(renderer, name, new VkExtent2D(size.X, size.Y), formats,
-					depth.Format, 1, samples, inPreserveMultisampleAttachments: true)
-			});
+		private static void DisposePair<T>(ref (T Left, T Right)? pair) where T : IDisposable
+		{
+			if (pair is not { } released) return;
+			pair = null;
+			try { released.Left.Dispose(); }
+			finally { released.Right.Dispose(); }
 		}
 
 		private static bool Matches(MultiRenderTarget target, int2 size, VkSampleCountFlags samples)
@@ -134,8 +180,7 @@ namespace KSA.XR.RenderPasses
 				(uint)frameIndex >= (uint)renderer!.MaxFramesInFlight)
 				return;
 
-			var resources = eye == 0 ? pair.Left : pair.Right;
-			var data = resources.Prepass;
+			var data = eye == 0 ? pair.Left : pair.Right;
 			var size = viewport.Size;
 			if (!ReferenceEquals(template, owner!.OpaquePrePassData.Target) || !Matches(data.Target, size, template!.Samples) ||
 				(Program.CompositeViewportSizeOverride is { } viewportOverride && viewportOverride != size)) return;
@@ -144,12 +189,38 @@ namespace KSA.XR.RenderPasses
 			Native.BeginRendering(commandBuffer, data);
 			try { DrawOpaqueGeometry(commandBuffer, viewport, frameIndex, camera); }
 			finally { data.Target.EndRendering(commandBuffer); }
-			resources.Occlusion.Render(commandBuffer, camera);
+			if (cloudShadows is { } clouds) (eye == 0 ? clouds.Left : clouds.Right).Render(commandBuffer, viewport, frameIndex, cloudVolume);
+			if (occlusion is { } ao) (eye == 0 ? ao.Left : ao.Right).Render(commandBuffer, camera);
+		}
+
+		internal bool NeedsCloudShadows(IViewport viewport, int eye) =>
+			preparedFrame == Program.FrameNumber && cloudShadows is { } pair && (eye == 0 ? pair.Left : pair.Right).AppliesTo(viewport);
+
+		internal void CaptureCloudShadows(CloudShadowsRenderer desktop, KeyHash body, int frameIndex, CloudLayerRenderData[] layers,
+			int shaderSlot, CommandBuffer commandBuffer, IViewport viewport)
+		{
+			if (preparedFrame != Program.FrameNumber || cloudShadows is not { } pair) return;
+			pair.Left.Capture(desktop, body, frameIndex, layers, shaderSlot, commandBuffer, viewport);
+			pair.Right.Capture(desktop, body, frameIndex, layers, shaderSlot, commandBuffer, viewport);
+		}
+
+		internal void CaptureCloudShadowVolume(AtmosphericBody body, CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
+		{
+			if (preparedFrame != Program.FrameNumber || !cloudShadows.HasValue) return;
+
+			// The native update can swap its working volumes. Capture the handle
+			// that KSA published for scene shading with its matching transform.
+			ref var lighting = ref GlobalShaderBindings.LightingData(viewport.ShaderSlot);
+			cloudVolume = lighting.CloudShadowVolumeHandle >= 0
+				? new(body, frameIndex, commandBuffer, viewport.GetCamera().PositionEcl,
+					lighting.CloudShadowVolumeHandle, lighting.EgoToCloudShadowVolume, lighting.CloudShadowVolumeOrigin,
+					lighting.CloudShadowBottomRadius, lighting.CloudShadowTopRadius)
+				: null;
 		}
 
 		internal VkDescriptorSet GetAmbientOcclusionSet(int eye) =>
-			preparedFrame == Program.FrameNumber && eyes is { } pair
-				? (eye == 0 ? pair.Left : pair.Right).Occlusion.GetSamplingSet()
+			preparedFrame == Program.FrameNumber && occlusion is { } pair
+				? (eye == 0 ? pair.Left : pair.Right).GetSamplingSet()
 				: default;
 
 		private static void DrawOpaqueGeometry(CommandBuffer commandBuffer, IViewport viewport, int frameIndex, in UboCameraData camera)
@@ -179,7 +250,7 @@ namespace KSA.XR.RenderPasses
 			terrain?.RenderClutterDepthNormalPrePass(commandBuffer, viewport, frameIndex);
 		}
 
-		internal void ReleaseWhenIdle()
+		private void ReleaseWhenIdle()
 		{
 			if (HasResources) renderer!.Device.WaitIdle();
 			Clear();
@@ -193,17 +264,19 @@ namespace KSA.XR.RenderPasses
 
 		internal void Clear()
 		{
-			var released = eyes;
-			eyes = null;
 			renderer = null;
 			owner = null;
 			template = null;
 			preparedFrame = null;
+			cloudVolume = null;
 			failed = false;
-			if (released is { } pair)
+			aoFailed = false;
+			failedCloudInputs = null;
+			try { DisposePair(ref cloudShadows); }
+			finally
 			{
-				try { pair.Left.Dispose(); }
-				finally { pair.Right.Dispose(); }
+				try { DisposePair(ref occlusion); }
+				finally { DisposePair(ref eyes); }
 			}
 		}
 	}
@@ -238,7 +311,7 @@ namespace KSA.XR.RenderPasses
 
 		private static void Record(CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
 		{
-			if (AmbientOcclusionPatches.Installed && ModInit.openxr is { } xr) xr.ScenePrepass.Record(xr, commandBuffer, viewport, frameIndex);
+			if (ModInit.openxr is { } xr) xr.ScenePrepass.Record(xr, commandBuffer, viewport, frameIndex);
 		}
 
 		private static IEnumerable<CodeInstruction> InsertPrepass(IEnumerable<CodeInstruction> instructions)

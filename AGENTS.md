@@ -27,7 +27,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `OpenXR.cs` manages the instance, runtime events, session and swapchain allocation, and view location.
   - `SessionLifecycle.cs` handles READY and STOPPING, stereo-frame reset on pause and resume, and the session state exposed to the debug UI.
   - `StereoFrames.cs` prepares and completes stereo frames, tracks eye outputs, and copies them into the OpenXR swapchain images.
-  - `EyeRenderOrder.cs` schedules leased eye draws after the desktop when they need current Sun or trail shadow maps or updated particle buffers.
+  - `EyeRenderOrder.cs` schedules leased eye draws after the desktop when they need fresh Sun, trail, or cloud shadow inputs or updated particle buffers.
   - `XrViewports.cs` manages secondary viewport leases, eye camera setup, and Harmony frame hooks.
   - `XrFovMapping.cs` computes symmetric render frusta and crop rectangles for fixed-FOV runtimes.
   - `VulkanInitPatches.cs` injects the required Vulkan extensions and captures the game's device and graphics queue bindings.
@@ -41,11 +41,12 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
 - `Sources/KSA.XR/RenderPasses/` contains XR integrations for KSA's render passes in `KSA.XR.RenderPasses`.
   - `AmbientOcclusionPass.cs` runs KSA's CACAO with per-eye resources and routes the existing forward shaders to each eye's output. [Ambient occlusion](docs/render-path-differences.md#opaque-prepass-and-ambient-occlusion)
   - `BloomPass.cs` runs KSA's scene-wide Kawase bloom on each eye's resolved HDR color before tone mapping. [Scene-wide bloom](docs/render-path-differences.md#scene-wide-bloom)
+  - `CloudShadowPass.cs` evaluates KSA's screen-space cloud shadows from each eye's depth and the rebased desktop cloud layer and local shadow volume data. [Screen-space cloud shadows](docs/render-path-differences.md#screen-space-cloud-shadows)
   - `ExhaustPass.cs` reuses KSA's prepared nozzle plumes and records the native exhaust effect with per-eye resources. [Engine exhaust](docs/render-path-differences.md#engine-exhaust)
   - `GizmoPassPatches.cs` sizes KSA's shared gizmo color and depth attachments for every registered gizmo view. [Gizmo attachments](docs/offscreen-stereo.md#eye-resolution)
   - `GlassPass.cs` records KSA's raster glass draw with the eye attachments and secondary lighting after transparency preparation. [Rasterized part and canopy glass](docs/render-path-differences.md#rasterized-part-and-canopy-glass)
   - `OceanPass.cs` records the native ocean surface with per-eye depth and refraction inputs and wave data shared between the eyes. [Ocean](docs/render-path-differences.md#ocean)
-  - `OpaquePrepass.cs` records the native opaque scene into eye-sized depth, normal, and roughness attachments for ambient occlusion. [Opaque prepass](docs/render-path-differences.md#opaque-prepass-and-ambient-occlusion)
+  - `OpaquePrepass.cs` records the native opaque scene into eye-sized depth, normal, and roughness attachments shared by the eye's AO and cloud shadow passes. [Opaque prepass](docs/render-path-differences.md#opaque-prepass-and-ambient-occlusion)
   - `ParticlePass.cs` draws native mesh and billboard particles using eye depth and camera matrices rebased to the desktop particle origin. [Raster particles](docs/render-path-differences.md#raster-particles)
   - `RingPass.cs` routes the native ring disk and dust draws to the eye targets within KSA's transparency pass. [Planetary rings](docs/render-path-differences.md#planetary-rings)
   - `SunMeshPass.cs` queues the native close-up Sun mesh in each eye's opaque pass using that camera's position and the native distance cutoff. [Close-up Sun mesh](docs/render-path-differences.md#close-up-sun-mesh)
@@ -98,7 +99,7 @@ KSA.Program.OnFrame
         -> Program.RenderViewport (visible secondary views at the normal call site)
         -> terrain Sun and cascaded shadow passes
         -> desktop scene, composite and UI
-        -> Program.RenderViewport (late eye calls for Sun shadows, trail shadows, or raster particles)
+        -> Program.RenderViewport (late eye calls for Sun, trail, and cloud shadows or raster particles)
   -> Program.PostRender
      -> Core.Renderer.TrySubmitFrame
         -> Graphics queue submission and window presentation
@@ -127,7 +128,7 @@ Current assembly inspection has shown `Program.RenderGame` coordinating simulati
 
 1. Claim two secondary views through `ViewportRegistry` on session creation. Their resize requests use the actual per-eye swapchain extents. KSA applies the requests through its native viewport rebuild path, including when the views are hidden.
 2. In the `Program.OnPreRender` prefix, wait and begin the XR frame after the normal desktop camera and UI update. Once both targets are ready, locate poses for one display time, set up both cameras, and show the leased views.
-3. KSA prepares and records both secondary views and the normal desktop view. Current Sun shadow data, active trail shadows, or pending raster particle draws move only the two eye calls to the end of `RenderGame` in the same command buffer. The `RenderViewport` postfix records each eye's selected color image handle and generation. The `TrySubmitFrame` postfix tracks successful submission for that renderer and game frame.
+3. KSA prepares and records both secondary views and the normal desktop view. Sun shadows, trail shadows, screen-space cloud shadows, and raster particles can move only the two eye calls to the end of `RenderGame` in the same command buffer. The `RenderViewport` postfix records each eye's selected color image handle and generation. The `TrySubmitFrame` postfix tracks successful submission for that renderer and game frame.
 4. In the StarMap after-frame callback, confirm both outputs still match the submitted frame, then acquire, wait, blit, release, and end the XR frame. Hide both views and clear the tracking for the next frame. A skipped render or failed validation ends with zero layers. The `Program.OnFrame` finalizer handles exceptional exits.
 
 KSA owns the eye render targets and their resize lifecycle. Check ownership, actual extent, image identity, and generation before recording a copy. The leases consume two of four secondary camera slots. Releasing them makes those slots available again and requests their previous target sizes.
