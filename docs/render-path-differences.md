@@ -21,7 +21,7 @@ Both paths draw planetary terrain and ground clutter, vessels, the star field, a
 | Screen-space cloud shadows and clustered local lights | XR uses per-view forward lights. | **High.** The desktop cloud shadow and clustered lighting passes need per-view depth, light data, and sampling bindings. |
 | Planet transparency MSAA resolve | The secondary atmospheric path composites into its resolved scene target. | **Moderate to high.** The desktop uses dedicated color and transmittance targets across atmosphere and exhaust, then resolves them before glass. |
 | [Scene-wide bloom](#scene-wide-bloom) | KSA's bloom was visible in the headset. | Check window resize and headset pause and resume. |
-| Dedicated close-up Sun mesh | Desktop only. | **Small to moderate.** The native draw accepts a mesh view. Its distance check and camera-relative transform currently use `MainViewport`. |
+| [Close-up Sun mesh](#close-up-sun-mesh) | Each eye queues the native mesh within KSA's distance cutoff. | Check the transition to the detailed Sun surface in the headset. |
 | Selected-part highlight | Desktop only. | **Moderate.** `PartSelectedRenderer` uses a window-sized mask and main-target descriptors. Each eye needs a mask rendered from its own camera. |
 | Optional scene debug geometry | Desktop debug spheres, lines, and exhaust wireframes use separate draws. | **Small to moderate.** `GizmosRenderer.Render` takes a viewport and needs compatible draw data and an opaque draw slot. Exhaust wireframes also depend on plume camera data. |
 
@@ -100,6 +100,16 @@ Each eye renderer owns per-body uniforms and two half-resolution images for dust
 The desktop estimates ring rock and impostor capacity from its configured screen height and aspect ratio. The mesh compute shader writes instance transforms without checking that capacity. Supporting those draws at XR resolution needs bounded output and indirect draw counts for the eye frusta. The XR dust keeps its density close to the camera so the ring volume remains visible where the desktop fades to individual rocks.
 
 The headless probe on KSA 2026.11.25.5949 verified Harmony installation, the atmosphere ordering, the per-eye image bindings, and the dust fade flag in every in-flight frame slot. Saturn's rings looked identical on the monitor and in the headset during the visual check.
+
+## Close-up Sun mesh
+
+KSA queues the detailed Sun mesh through `SunRenderer.Draw` using the main camera's position and `StartShowingDistOf`. XR queues the same mesh at the start of `SuperMeshRenderSystem.RenderMainPass` for each leased eye that renders stars. The hook gets the Sun's position relative to that eye with `Camera.GetPositionEgo`, applies the native distance cutoff in double precision, and packs the position only for drawing. [Sun mesh hook](../Sources/KSA.XR/RenderPasses/SunMeshPass.cs)
+
+The hook preserves the scale KSA prepared for the shared mesh. It replaces the translation while `SunMeshRenderable.Draw` copies the transform into the eye's instance bucket, then restores the original matrix. KSA renders the instance with the native mesh, material and eye attachments. The added draw work occurs when the eye passes the distance check.
+
+The initial headset test showed the Sun toward the upper-left. KSA's stock Sun pipeline uses the desktop swapchain viewport and scissor at pipeline creation. A centered draw in a 1920 × 1200 viewport lands at roughly 36% across and 23% down a 2644 × 2644 eye image. XR enables dynamic viewport and scissor when KSA creates the Sun pipeline. It calls `Program.SetViewport` immediately before the Sun draw so the active view's state is set after any earlier static pipeline bind. [Vulkan dynamic state lifetime](https://docs.vulkan.org/guide/latest/dynamic_state.html#dynamic-state-lifetime)
+
+On KSA build 2026.11.25.5949, the headless probe read back both native opaque mesh buckets and verified the eye-specific positions, native scale and distance cutoff. It also checked the Vulkan pipeline flags and captured viewport and scissor commands for a 1920 × 1200 desktop and eyes at 2644 × 2644 and 1280 × 1000. Compare the surface and its transition from the distant Sun in the headset and desktop window.
 
 ## Sun shadows
 

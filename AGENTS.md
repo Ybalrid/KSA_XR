@@ -46,6 +46,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `OceanPass.cs` records the native ocean surface with per-eye depth and refraction inputs and wave data shared between the eyes. [Ocean](docs/render-path-differences.md#ocean)
   - `ParticlePass.cs` draws native mesh and billboard particles using eye depth and camera matrices rebased to the desktop particle origin. [Raster particles](docs/render-path-differences.md#raster-particles)
   - `RingPass.cs` routes the native ring disk and dust draws to the eye targets within KSA's transparency pass. [Planetary rings](docs/render-path-differences.md#planetary-rings)
+  - `SunMeshPass.cs` queues the native close-up Sun mesh in each eye's opaque pass using that camera's position and the native distance cutoff. [Close-up Sun mesh](docs/render-path-differences.md#close-up-sun-mesh)
   - `SunShadowPass.cs` reuses same-frame Sun shadow maps with per-eye sampling uniforms. [Sun shadows](docs/render-path-differences.md#sun-shadows)
   - `TrailShadowPass.cs` shares the desktop trail-shadow textures and rebases their centers for scene and volume shading in each eye. [Engine smoke trails](docs/render-path-differences.md#engine-smoke-trails)
   - `VolumetricTrailPass.cs` sends KSA's smoke trails and fireballs through the eye cloud passes with per-eye volume uploads and motion history. [Explosion volumes](docs/render-path-differences.md#explosion-volumes)
@@ -103,6 +104,14 @@ KSA.Program.OnFrame
 StarMapAfterOnFrame
   -> OpenXR.OnFrame
 ```
+
+### Viewport sizes in reused render passes
+
+Plan for the desktop and each eye to have different extents. A native method can accept a viewport and still inherit window-sized state from a pipeline builder, a descriptor or a shader uniform. Trace these dependencies before adding the draw or dispatch.
+
+- Check the render area, attachments, resolves, viewport and scissor together. Follow pipeline creation to see whether viewport and scissor are baked in or dynamic. Record dynamic state at the draw when intervening pipeline binds can invalidate it. The close-up Sun originally landed toward the upper-left because its pipeline baked in the desktop dimensions. [Close-up Sun mesh](docs/render-path-differences.md#close-up-sun-mesh) · [Vulkan dynamic state lifetime](https://docs.vulkan.org/guide/latest/dynamic_state.html#dynamic-state-lifetime)
+- Trace screen-space uniforms, texel coordinates, compute dispatch sizes, and the extents of the images in their descriptor sets. Use the actual target or viewport extent at each stage. Follow the native resize and rebuild path through allocation, descriptor updates, and pipeline recreation.
+- Test with intentionally different desktop and eye sizes. Cover an eye larger than the window and an eye smaller than the window, and check centering, clipping, and resize behavior in both eyes and on the desktop.
 
 ## Known game rendering shape
 
