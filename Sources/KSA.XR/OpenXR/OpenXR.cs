@@ -677,9 +677,12 @@ namespace KSA.XR
 
 			DebugUtilMessengerCreateInfo.userCallback = DebugMessengerPtr;
 
-			var DebugUtilsMessenger = new XrDebugUtilsMessengerEXT();
-			var debugInstallResult = xrCreateDebugUtilsMessengerEXT(instance, &DebugUtilMessengerCreateInfo, &DebugUtilsMessenger);
-			this.DebugUtilsMessenger = DebugUtilsMessenger;
+			var messenger = new XrDebugUtilsMessengerEXT();
+			var result = xrCreateDebugUtilsMessengerEXT(instance, &DebugUtilMessengerCreateInfo, &messenger);
+			if (result == XrResult.XR_SUCCESS)
+				DebugUtilsMessenger = messenger;
+			else
+				Logger.warning($"xrCreateDebugUtilsMessengerEXT failed: {result}");
 #endif
 		}
 
@@ -1258,6 +1261,34 @@ namespace KSA.XR
 		{
 			if (quitCompleted) return;
 			DestroySession();
+
+			// The loader can emit log messages during DLL unload after CLR thread
+			// teardown. Unregister its managed callback while the CLR is still alive.
+			if (DebugUtilsMessenger.Handle != 0)
+			{
+				var result = xrDestroyDebugUtilsMessengerEXT(DebugUtilsMessenger);
+				if (result == XrResult.XR_SUCCESS)
+					DebugUtilsMessenger = default;
+				else
+					Logger.warning($"xrDestroyDebugUtilsMessengerEXT failed: {result}");
+			}
+
+			if (instance.Handle != 0)
+			{
+				var result = xrDestroyInstance(instance);
+				if (result != XrResult.XR_SUCCESS)
+				{
+					Logger.error($"xrDestroyInstance failed: {result}");
+					return;
+				}
+				instance = default;
+				systemId = 0;
+				DebugUtilsMessenger = default; // The instance owns the messenger even if explicit removal failed.
+			}
+
+			if (DebugMessengerHandle.IsAllocated) DebugMessengerHandle.Free();
+			DebugCallbackObj = null;
+			DebugMessengerPtr = IntPtr.Zero;
 			quitCompleted = true;
 		}
 
