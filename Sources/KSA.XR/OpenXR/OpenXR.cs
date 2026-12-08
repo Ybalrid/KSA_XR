@@ -439,6 +439,9 @@ namespace KSA.XR
 			return "Unkown";
 		}
 
+		/// <summary>
+		/// Debug callback implementation, redirects the OpenXR debug messages to the KSA logger with appropriate severity levels.
+		/// </summary>
 		public static unsafe XrBool32 DebugCallback(XrDebugUtilsMessageSeverityFlagsEXT severity, 
 			XrDebugUtilsMessageTypeFlagsEXT type,
 			XrDebugUtilsMessengerCallbackDataEXT* data,
@@ -495,6 +498,11 @@ namespace KSA.XR
 			}
 		}
 
+		/// <summary>
+		/// Converts an OpenXR path string into an XrPath.
+		/// </summary>
+		/// <param name="str">The null-terminated OpenXR path string to convert.</param>
+		/// <returns>The XrPath corresponding to the specified string.</returns>
 		private unsafe XrPath xrPath(string str)
 		{
 			XrPath path;
@@ -504,6 +512,11 @@ namespace KSA.XR
 			return path;
 		}
 
+		/// <summary>
+		/// Converts an XrPath into a null-terminated OpenXR path string.
+		/// </summary>
+		/// <param name="path">The XrPath to convert.</param>
+		/// <returns>The null-terminated OpenXR path string corresponding to the specified path.</returns>
 		private unsafe string? pathToString(XrPath path)
 		{
 			uint buffSize = 0;
@@ -513,6 +526,9 @@ namespace KSA.XR
 			return PtrToString(buffer);
 		}
 
+		/// <summary>
+		/// Attaches the action set to the session and creates action spaces for both hand poses.
+		/// </summary>
 		private unsafe void AttachActions()
 		{
 			var sessionActionSetAttachInfo = new XrSessionActionSetsAttachInfo();
@@ -542,6 +558,11 @@ namespace KSA.XR
 			XrResult.XR_SESSION_NOT_FOCUSED
 		};
 
+		/// <summary>
+		/// Synchronizes the active action set with the OpenXR session.
+		/// </summary>
+		/// <remarks>Logs a warning if the session is not focused.</remarks>
+		/// <returns>true if synchronization succeeds; otherwise, false.</returns>
 		private unsafe bool SyncActions()
 		{
 			var activeActionSet = new XrActiveActionSet();
@@ -557,6 +578,9 @@ namespace KSA.XR
 			return result == XrResult.XR_SUCCESS;
 		}
 
+		/// <summary>
+		/// Creates the hand pose action set and suggests simple-controller grip-pose bindings for both hands.
+		/// </summary>
 		private unsafe void SetupActions()
 		{
 			handPaths[0] = xrPath("/user/hand/left");
@@ -602,6 +626,9 @@ namespace KSA.XR
 			CheckXRCall(xrSuggestInteractionProfileBindings(instance, &suggested));
 		}
 
+		/// <summary>
+		/// Selects the controller model backend and initializes features based on the enabled optional extensions.
+		/// </summary>
 		private void CheckOptionalExtensionsEnablement()
 		{
 			bool hasHandInteraction = enabledOptionalExtensions[XR_EXT_HAND_INTERACTION_EXTENSION_NAME];
@@ -616,6 +643,11 @@ namespace KSA.XR
 
 		XrSessionState currentSessionState;
 
+		/// <summary>
+		/// Processes all pending OpenXR events on the game thread.
+		/// </summary>
+		/// <remarks>Handles session state changes and requests controller model refreshes when interaction models or
+		/// profiles change.</remarks>
 		private unsafe void HandleAllPendingXREvents()
 		{
 			// Consume every transition in order on the game thread. A second polling
@@ -654,6 +686,10 @@ namespace KSA.XR
 			} while (status == XrResult.XR_SUCCESS);
 		}
 
+		/// <summary>
+		/// Installs the OpenXR debug utilities messenger and registers the debug callback.
+		/// </summary>
+		/// <remarks>Available only in debug builds and only when debug messenger support is enabled.</remarks>
 		private unsafe void InstallDebugMessenger()
 		{
 #if DEBUG
@@ -686,6 +722,13 @@ namespace KSA.XR
 #endif
 		}
 
+		/// <summary>
+		/// Computes a symmetric field of view that encompasses the horizontal and vertical fields of both eyes.
+		/// </summary>
+		/// <remarks>The result uses the maximum tangent-space angle for each axis.</remarks>
+		/// <param name="leftEyeFov">The field of view for the left eye.</param>
+		/// <param name="rightEyeFov">The field of view for the right eye.</param>
+		/// <returns>The combined symmetric field of view.</returns>
 		private XrFovf ComputeBothEyesSymetricalFov(XrFovf leftEyeFov, XrFovf rightEyeFov)
 		{
 			// Match old Oculus logic in tangent space:
@@ -716,6 +759,9 @@ namespace KSA.XR
 			return symmetricFov;
 		}
 
+		/// <summary>
+		/// Enumerates the runtime view configurations and selects the supported blend mode.
+		/// </summary>
 		private unsafe void EnumerateViews()
 		{
 			uint viewConfigCount = 0;
@@ -1075,6 +1121,10 @@ namespace KSA.XR
 			}
 		}
 
+		/// <summary>
+		/// Synchronizes with the OpenXR runtime and begins the next frame.
+		/// </summary>
+		/// <returns>The OpenXR frame state returned by the runtime, with rendering disabled when the session is pending loss.</returns>
 		private unsafe XrFrameState SynchronizeAndBeginFrame()
 		{
 			var frameState = new XrFrameState();
@@ -1092,6 +1142,12 @@ namespace KSA.XR
 			return frameState;
 		}
 
+		/// <summary>
+		/// Ends the current OpenXR frame and submits the projection layer.
+		/// </summary>
+		/// <remarks>Uses opaque environment blending for the submitted projection layer.</remarks>
+		/// <param name="projectionLayerViews">The pointer to the two projection layer views, or null to submit no layers.</param>
+		/// <param name="displayTime">The display time associated with the frame.</param>
 		private unsafe void EndAndSubmitFrame(XrCompositionLayerProjectionView* projectionLayerViews, long displayTime)
 		{
 			//We render VR, perspective projections that goes right in front of your eyes
@@ -1116,6 +1172,12 @@ namespace KSA.XR
 			CheckXRCall(xrEndFrame(session, &frameEndInfo), sessionLossAllowedResults);
 		}
 
+		/// <summary>
+		/// Locates the OpenXR views and action spaces for the specified display time.
+		/// </summary>
+		/// <param name="displayTime">The display time at which to locate the views and action spaces.</param>
+		/// <returns><see langword="true"/> when the views and action spaces are located successfully; otherwise, <see
+		/// langword="false"/>.</returns>
 		private bool LocateViewsAndActionSpaces(long displayTime)
 		{
 			if (!LocateViews(displayTime)) return false;
@@ -1123,6 +1185,10 @@ namespace KSA.XR
 			return true;
 		}
 
+		/// <summary>
+		/// Locates and updates the tracked poses for controller hand action spaces.
+		/// </summary>
+		/// <param name="displayTime">The display time used to locate controller poses.</param>
 		private unsafe void LocateActionSpaces(long displayTime)
 		{
 			Array.Clear(handGripTracked);
@@ -1150,6 +1216,12 @@ namespace KSA.XR
 			}
 		}
 
+		/// <summary>
+		/// Locates the eye views for the specified display time.
+		/// </summary>
+		/// <remarks>Latches symmetric or native eye field of view settings for the current frame.</remarks>
+		/// <param name="displayTime">The predicted display time at which to locate the views.</param>
+		/// <returns><see langword="true"/> when valid, two-eye view poses are located; otherwise, <see langword="false"/>.</returns>
 		private unsafe bool LocateViews(long displayTime)
 		{
 			//locate views
@@ -1188,6 +1260,9 @@ namespace KSA.XR
 		}
 
 
+		/// <summary>
+		/// Destroys the OpenXR session and releases its associated resources.
+		/// </summary>
 		public void DestroySession()
 		{
 			ResetSessionFrameState();
@@ -1257,6 +1332,9 @@ namespace KSA.XR
 			}
 		}
 
+		/// <summary>
+		/// Shutdowns the OpenXR session and instance.
+		/// </summary>
 		public void Quit()
 		{
 			if (quitCompleted) return;
