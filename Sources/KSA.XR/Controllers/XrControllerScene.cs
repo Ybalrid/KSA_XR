@@ -19,6 +19,7 @@ namespace KSA.XR.Controllers
 		private readonly HashSet<string> failedAssets = new();
 		private SuperMeshRenderSystem? renderer;
 
+		internal bool HasResources => assets.Count != 0;
 		internal bool IsAssetLoaded(string cacheId) => assets.ContainsKey(cacheId);
 
 		internal void Prepare(OpenXR xr, IEnumerable<OpenXR.TrackedControllerModel> models)

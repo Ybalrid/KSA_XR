@@ -166,10 +166,25 @@ namespace KSA.XR.RenderPasses
 
 		internal void Record(OpenXR xr, CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
 		{
-			if (preparedBody is { } body && preparedFrame == Program.FrameNumber &&
-				xr.TryGetStereoEye(viewport, out int eye, out _) && eyes[eye] is { } resources && resources.Matches(viewport))
-				resources.Record(body, commandBuffer, viewport, frameIndex);
+			if (preparedBody is { } body) GetPreparedEye(xr, viewport)?.Record(body, commandBuffer, viewport, frameIndex);
 		}
+
+		internal void RecordUnderwater(OpenXR xr, CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
+		{
+			if (preparedBody is not { } body || !body.IsBillboarded() ||
+				GetPreparedEye(xr, viewport) is not { } resources || Program.GetOceanRenderer() is not { } source) return;
+
+			var ocean = resources.Ocean;
+			ocean.UnderwaterExtinctionScale = source.UnderwaterExtinctionScale;
+			ocean.UnderwaterInscatterScale = source.UnderwaterInscatterScale;
+			// The native pass transitions the resolved images for compute. Bloom,
+			// the overlays and the final composite transition them for their own reads.
+			ocean.RenderUnderwater(body, commandBuffer, viewport, frameIndex);
+		}
+
+		private EyeResources? GetPreparedEye(OpenXR xr, IViewport viewport) =>
+			preparedFrame == Program.FrameNumber && xr.TryGetStereoEye(viewport, out int eye, out _) &&
+			eyes[eye] is { } resources && resources.Matches(viewport) ? resources : null;
 
 		internal void Clear()
 		{
@@ -199,7 +214,7 @@ namespace KSA.XR.RenderPasses
 					?? throw new MissingMethodException(ocean.FullName, ".ctor");
 				harmony.Patch(constructor, transpiler: Hook(nameof(UseEyeResources)));
 				Patch(ocean, "BuildScreenCopyResources", [], transpiler: nameof(UseEyeResources));
-				Patch(ocean, "BuildUnderwaterResources", [], prefix: nameof(BuildUnderwater));
+				Patch(ocean, "BuildUnderwaterResources", [], transpiler: nameof(UseEyeResources));
 				Patch(ocean, nameof(OceanRenderer.Render), [typeof(Celestial), typeof(CommandBuffer), typeof(IViewport), typeof(int)],
 					transpiler: nameof(UseEyeResources));
 				Patch(ocean, "PerformRendering", [typeof(CommandBuffer), typeof(IViewport), typeof(int), typeof(OceanRenderData),
@@ -207,7 +222,13 @@ namespace KSA.XR.RenderPasses
 				Patch(ocean, nameof(OceanRenderer.Dispose), [], prefix: nameof(Release), transpiler: nameof(UseEyeResources));
 				Patch(ocean, nameof(OceanRenderer.RebuildFrameResources), [], prefix: nameof(Release));
 				Patch(typeof(Program), "OnPreRender", [typeof(double)], postfix: nameof(Prepare));
-				Patch(typeof(Program), "RenderViewport", [typeof(CommandBuffer), typeof(IViewport), typeof(int)], transpiler: nameof(InsertOcean));
+				var renderViewport = AccessTools.DeclaredMethod(typeof(Program), "RenderViewport", [typeof(CommandBuffer), typeof(IViewport), typeof(int)])
+					?? throw new MissingMethodException(typeof(Program).FullName, "RenderViewport");
+				var insertOcean = Hook(nameof(InsertOcean))!;
+				// Both transpilers insert immediately after the resolve. Insert the
+				// underwater call last so it records before bloom.
+				insertOcean.after = ["KSA_XR.bloom"];
+				harmony.Patch(renderViewport, transpiler: insertOcean);
 				return true;
 			}
 			catch (Exception error)
@@ -245,11 +266,13 @@ namespace KSA.XR.RenderPasses
 				xr.Ocean.Record(xr, commandBuffer, viewport, frameIndex);
 		}
 
+		private static void RecordUnderwater(CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
+		{
+			if (ModInit.openxr is { } xr) xr.Ocean.RecordUnderwater(xr, commandBuffer, viewport, frameIndex);
+		}
+
 		private static VkExtent2D Extent(Renderer renderer, OceanRenderer ocean) =>
 			ocean is OceanPass.EyeRenderer eye ? eye.Extent : renderer.Extent;
-
-		// Underwater composition is a separate pass after scene resolve.
-		private static bool BuildUnderwater(OceanRenderer __instance) => __instance is not OceanPass.EyeRenderer;
 
 		private static OceanFFT CreateWaves(Renderer renderer, int frameCount, VkSampler point, VkSampler linear, VkSampler repeat, OceanRenderer ocean) =>
 			ocean is OceanPass.EyeRenderer { BorrowedWaves: { } borrowed } ? borrowed : new OceanFFT(renderer, frameCount, point, linear, repeat);
@@ -347,6 +370,15 @@ namespace KSA.XR.RenderPasses
 				codes[index].labels.Count != 0 || codes[index].blocks.Count != 0)
 				throw new InvalidOperationException("Expected opaque rendering to end immediately before the atmosphere check.");
 
+			var resolve = AccessTools.DeclaredMethod(typeof(RenderTarget), nameof(RenderTarget.ResolveAttachments), [typeof(CommandBuffer), typeof(bool)]);
+			int resolveIndex = codes.FindIndex(code => code.Calls(resolve));
+			if (resolveIndex < index + 4 || codes.Count(code => code.Calls(resolve)) != 1 ||
+				!codes[resolveIndex - 4].IsLdarg(2) || !codes[resolveIndex - 3].Calls(AccessTools.PropertyGetter(typeof(IViewport), nameof(IViewport.OffscreenTarget))) ||
+				!codes[resolveIndex - 2].IsLdarg(1) || !codes[resolveIndex - 1].LoadsConstant(1))
+				throw new InvalidOperationException("Expected a final resolve of the eye scene color and depth before underwater composition.");
+
+			codes.InsertRange(resolveIndex + 1, [new CodeInstruction(OpCodes.Ldarg_1), new CodeInstruction(OpCodes.Ldarg_2),
+				new CodeInstruction(OpCodes.Ldarg_3), CodeInstruction.Call(typeof(OceanPassPatches), nameof(RecordUnderwater))]);
 			codes.InsertRange(index, [new CodeInstruction(OpCodes.Ldarg_1), new CodeInstruction(OpCodes.Ldarg_2),
 				new CodeInstruction(OpCodes.Ldarg_3), CodeInstruction.Call(typeof(OceanPassPatches), nameof(Record))]);
 			return codes;

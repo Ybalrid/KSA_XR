@@ -12,7 +12,7 @@ Both paths draw planetary terrain and ground clutter, vessels, the star field, a
 | [Volumetric fireballs and explosion smoke](#explosion-volumes) | A gameplay explosion rendered in the headset. Each eye has its own depth and upscaling history. | — |
 | [Raster particles](#raster-particles), including sparks, debris meshes, and billboards | Flying debris was visible in the initial headset test. | The screen-space volumetric particle renderer needs its own view-dependent buffers and eye depth. |
 | [Volumetric engine smoke trails and trail shadows](#engine-smoke-trails) | A booster launch showed the smoke trail and its ground shadow in the headset. | The shadows follow the desktop coverage. |
-| [Ocean](#ocean) | XR draws the surface with per-eye refraction. The surface looked correct offshore and at the shoreline. | The underwater composite is a separate pass after scene resolve. |
+| [Ocean](#ocean) | The ocean surface, shoreline, and underwater composite rendered correctly in the headset. | — |
 | [Planetary rings](#planetary-rings) | XR draws the disk and dust. Saturn's rings matched the desktop view in the headset. | Nearby rock meshes and impostors need culling outputs sized and bounded for the eye frusta. |
 | [Sun shadows](#sun-shadows) | Terrain and vessel shadows are visible in the headset. Both eyes sample the desktop maps with per-eye transforms. | Extending coverage beyond the desktop frusta requires changes to how KSA fits the shadow maps. |
 | [Rasterized part and canopy glass](#rasterized-part-and-canopy-glass) | Raster glass was visible in the headset. | Check stereo alignment and depth occlusion in exterior view and IVA with MSAA enabled and disabled. |
@@ -86,11 +86,13 @@ The desktop calls `OceanRenderer.Render` before atmospheric blending in `RenderG
 
 Each eye gets a native `OceanRenderer` with its own culling, per-body bindings, and full-size refraction copies in packed HDR color and R32F depth. Those two images cost eight bytes per eye pixel before Vulkan allocation overhead. The water renderers share one native `OceanFFT` and use the desktop camera as the tangent frame for both eyes. Each eye still uses its own camera for geometry, culling, and refraction. The desktop keeps its own wave generation and simulation readback.
 
-The eye draw uses its viewport's atmosphere bindings and KSA's clear cloud-shadow volume. The desktop generates its cloud shadow data later in the frame. The underwater composite is a separate call after scene resolve in `RenderGame` at IL offset `0C68`.
+The eye surface draw uses its viewport's atmosphere bindings and KSA's clear cloud-shadow volume. The desktop generates its cloud shadow data later in the frame.
+
+The desktop calls `OceanRenderer.RenderUnderwater` after scene resolve at `RenderGame` IL offset `0C68`. Each eye records the same compute pass after its final color and depth resolve and before bloom and overlays. KSA binds the eye's resolved HDR color for storage reads and writes and samples its depth, including the ocean surface. The dispatch uses 8 × 8 workgroups sized from the actual eye target. The shader uses the eye camera and the surface pass's wave data to place the waterline and apply underwater absorption and scattering. The native altitude cutoff limits the dispatch to cameras near or below the surface, and the eyes use the desktop's extinction and scattering settings. [Ocean pass and hooks](../Sources/KSA.XR/RenderPasses/OceanPass.cs)
 
 Water resources are allocated when an XR frame first needs an ocean around the active camera. They survive a headset pause. On an eye target change, native renderer rebuild, body-system change, or XR teardown, the right eye releases its bindings before the left eye destroys the shared wave resources. The optional Harmony group checks its call sites against the installed assemblies.
 
-The headless probe on KSA 2026.11.25.5949 checked the ocean and exhaust hook order, unequal eye extents, and one wave update per stereo pair. The ocean surface looked correct in the headset over open water and along the shoreline. Window resizing, headset pause and resume, and Vulkan validation still need live checks for this pass.
+The headless probe on KSA 2026.11.25.5949 checked the ocean and exhaust hook order, unequal eye extents, and one wave update per stereo pair. It verified that the underwater dispatch covers 2644 × 2644 and 1281 × 1001 eye targets against a 1920 × 1200 desktop and runs between the resolve and bloom. In headset tests, the ocean surface looked correct over open water and along the shoreline, and the underwater composite rendered correctly.
 
 ## Planetary rings
 

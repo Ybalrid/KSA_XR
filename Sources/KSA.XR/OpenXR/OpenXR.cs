@@ -2,7 +2,6 @@
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Evergine.Bindings.OpenXR;
-using KSA.XR.Runtime;
 using System.Runtime.InteropServices;
 using System.Text;
 using static Evergine.Bindings.OpenXR.OpenXRNative;
@@ -494,6 +493,68 @@ namespace KSA.XR
 				Logger.error("The first stage initialization of OpenXR failed.");
 				Logger.error(e.ToString());
 			}
+		}
+
+		private unsafe XrPath xrPath(string str)
+		{
+			XrPath path;
+			var strBytes = Encoding.ASCII.GetBytes(str + '\0');
+			fixed (byte* strBytesPtr = strBytes)
+				CheckXRCall(xrStringToPath(instance, strBytesPtr, &path));
+			return path;
+		}
+
+		private unsafe string? pathToString(XrPath path)
+		{
+			uint buffSize = 0;
+			CheckXRCall(xrPathToString(instance, path, buffSize, &buffSize, null));
+			var buffer = stackalloc byte[(int)buffSize];
+			CheckXRCall(xrPathToString(instance, path, buffSize, &buffSize, buffer));
+			return PtrToString(buffer);
+		}
+
+		private unsafe void AttachActions()
+		{
+			var sessionActionSetAttachInfo = new XrSessionActionSetsAttachInfo();
+			sessionActionSetAttachInfo.type = XrStructureType.XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO;
+			var actionSets = stackalloc XrActionSet[1];
+			actionSets[0] = actionSet;
+			sessionActionSetAttachInfo.countActionSets = 1;
+			sessionActionSetAttachInfo.actionSets = actionSets;
+			CheckXRCall(xrAttachSessionActionSets(session, &sessionActionSetAttachInfo));
+
+			var handActionSpaces = stackalloc XrSpace[2];
+
+			for (int i = 0; i < 2; ++i)
+			{
+				var actionSpaceCreateInfo = new XrActionSpaceCreateInfo();
+				actionSpaceCreateInfo.type = XrStructureType.XR_TYPE_ACTION_SPACE_CREATE_INFO;
+				actionSpaceCreateInfo.action = handPoseAction;
+				actionSpaceCreateInfo.subactionPath = handPaths[i];
+				actionSpaceCreateInfo.poseInActionSpace.orientation.w = 1;
+				CheckXRCall(xrCreateActionSpace(session, &actionSpaceCreateInfo, &handActionSpaces[i]));
+				this.handActionSpaces[i] = handActionSpaces[i];
+			}
+		}
+
+		HashSet<XrResult> allowedSyncAtionReturnCodes = new HashSet<XrResult>
+		{
+			XrResult.XR_SESSION_NOT_FOCUSED
+		};
+
+		private unsafe bool SyncActions()
+		{
+			var activeActionSet = new XrActiveActionSet();
+			activeActionSet.actionSet = actionSet;
+
+			var actionsSyncInfo = new XrActionsSyncInfo();
+			actionsSyncInfo.type = XrStructureType.XR_TYPE_ACTIONS_SYNC_INFO;
+			actionsSyncInfo.activeActionSets = &activeActionSet;
+			actionsSyncInfo.countActiveActionSets = 1;
+			var result = CheckXRCall(xrSyncActions(session, &actionsSyncInfo), allowedSyncAtionReturnCodes);
+			if (result == XrResult.XR_SESSION_NOT_FOCUSED)
+				Logger.warning("Attempting to sync action on unfocused session.");
+			return result == XrResult.XR_SUCCESS;
 		}
 
 		private unsafe void SetupActions()
@@ -1005,75 +1066,10 @@ namespace KSA.XR
 				Logger.error(e.ToString());
 				// A failed setup must not leave a half-created session whose pending
 				// READY event could start the frame loop without all its resources.
-				if (session.Handle != 0)
-				{
-					try { DestroySession(); }
-					catch (Exception cleanup) { Logger.error($"Cleaning up failed XR session setup: {cleanup}"); }
-				}
-				else xrViewports.Release();
+				try { DestroySession(); }
+				catch (Exception cleanup) { Logger.error($"Cleaning up failed XR session setup: {cleanup}"); }
 				return false;
 			}
-		}
-
-		private unsafe XrPath xrPath(string str)
-		{
-			XrPath path;
-			var strBytes = Encoding.ASCII.GetBytes(str + '\0');
-			fixed (byte* strBytesPtr = strBytes)
-				CheckXRCall(xrStringToPath(instance, strBytesPtr, &path));
-			return path;
-		}
-
-		private unsafe string? pathToString(XrPath path)
-		{
-			uint buffSize = 0;
-			CheckXRCall(xrPathToString(instance, path, buffSize, &buffSize, null));
-			var buffer = stackalloc byte[(int)buffSize];
-			CheckXRCall(xrPathToString(instance, path, buffSize, &buffSize, buffer));
-			return PtrToString(buffer);
-		}
-
-		private unsafe void AttachActions()
-		{
-			var sessionActionSetAttachInfo = new XrSessionActionSetsAttachInfo();
-			sessionActionSetAttachInfo.type = XrStructureType.XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO;
-			var actionSets = stackalloc XrActionSet[1];
-			actionSets[0] = actionSet;
-			sessionActionSetAttachInfo.countActionSets = 1;
-			sessionActionSetAttachInfo.actionSets = actionSets;
-			CheckXRCall(xrAttachSessionActionSets(session, &sessionActionSetAttachInfo));
-
-			var handActionSpaces = stackalloc XrSpace[2];
-
-			for (int i = 0; i < 2; ++i)
-			{
-				var actionSpaceCreateInfo = new XrActionSpaceCreateInfo();
-				actionSpaceCreateInfo.type = XrStructureType.XR_TYPE_ACTION_SPACE_CREATE_INFO;
-				actionSpaceCreateInfo.action = handPoseAction;
-				actionSpaceCreateInfo.subactionPath = handPaths[i];
-				actionSpaceCreateInfo.poseInActionSpace.orientation.w = 1;
-				CheckXRCall(xrCreateActionSpace(session, &actionSpaceCreateInfo, &handActionSpaces[i]));
-				this.handActionSpaces[i] = handActionSpaces[i];
-			}
-		}
-
-		HashSet<XrResult> allowedSyncAtionReturnCodes = new HashSet<XrResult>
-		{
-			XrResult.XR_SESSION_NOT_FOCUSED
-		};
-		private unsafe bool SyncActions()
-		{
-			var activeActionSet = new XrActiveActionSet();
-			activeActionSet.actionSet = actionSet;
-
-			var actionsSyncInfo = new XrActionsSyncInfo();
-			actionsSyncInfo.type = XrStructureType.XR_TYPE_ACTIONS_SYNC_INFO;
-			actionsSyncInfo.activeActionSets = &activeActionSet;
-			actionsSyncInfo.countActiveActionSets = 1;
-			var result = CheckXRCall(xrSyncActions(session, &actionsSyncInfo), allowedSyncAtionReturnCodes);
-			if (result == XrResult.XR_SESSION_NOT_FOCUSED)
-				Logger.warning("Attempting to sync action on unfocused session.");
-			return result == XrResult.XR_SUCCESS;
 		}
 
 		private unsafe XrFrameState SynchronizeAndBeginFrame()
@@ -1188,15 +1184,20 @@ namespace KSA.XR
 			return true;
 		}
 
+
 		public void DestroySession()
 		{
 			ResetSessionFrameState();
 			xrViewports.Release();
 			WaitForFbControllerLoad();
 
-			if (vkDevice != null && vkDevice.Handle.VkHandle != 0)
+			bool needsDeviceIdle = session.Handle != 0 || copyCommandPool.VkHandle != 0 || copyFence.VkHandle != 0 ||
+				eyeCompositeTransferImage != null || EngineExhaust.HasResources || Ocean.HasResources ||
+				Rings.HasResources || VolumetricTrails.HasResources || SceneBloom.HasResources || Particles.HasResources ||
+				SunShadows.HasResources || ScenePrepass.HasResources || controllerScene.HasResources;
+			if (needsDeviceIdle && vkDevice is { } device && device.Handle.VkHandle != 0)
 			{
-				vkDevice.WaitIdle();
+				device.WaitIdle();
 				ClearEyeTransferImage();
 				EngineExhaust.Clear();
 				Ocean.Clear();
@@ -1211,24 +1212,24 @@ namespace KSA.XR
 				{
 					Span<CommandBuffer> commandBuffersToFree = stackalloc CommandBuffer[1];
 					commandBuffersToFree[0] = copyCommandBuffer;
-					vkDevice?.FreeCommandBuffers(copyCommandPool, commandBuffersToFree);
+					device.FreeCommandBuffers(copyCommandPool, commandBuffersToFree);
 					copyCommandBuffer = new CommandBuffer();
 				}
 				if (copyCommandPool.VkHandle != 0)
 				{
-					vkDevice?.DestroyCommandPool(copyCommandPool, null);
+					device.DestroyCommandPool(copyCommandPool, null);
 					copyCommandPool = new VkCommandPool();
 				}
 				if (copyFence.VkHandle != 0)
 				{
-					vkDevice?.DestroyFence(copyFence, null);
+					device.DestroyFence(copyFence, null);
 					copyFence = new VkFence();
 				}
 			}
 
+			ClearControllerModels();
 			if (session.Handle != 0)
 			{
-				ClearControllerModels();
 				// Direct destruction is legal in any state. xrEndSession is legal only
 				// in STOPPING; the UI may destroy a FOCUSED or idle session immediately.
 				if (hasSessionBegan && currentSessionState == XrSessionState.XR_SESSION_STATE_STOPPING)
@@ -1256,33 +1257,7 @@ namespace KSA.XR
 		public void Quit()
 		{
 			if (quitCompleted) return;
-
-			bool hadSession = session.Handle != 0;
-			if (hadSession)
-			{
-				DestroySession();
-			}
-			else
-			{
-				if (vkDevice != null && (eyeCompositeTransferImage != null || EngineExhaust.HasResources || Ocean.HasResources ||
-					Rings.HasResources || VolumetricTrails.HasResources || SceneBloom.HasResources || Particles.HasResources ||
-					SunShadows.HasResources || ScenePrepass.HasResources))
-				{
-					vkDevice.WaitIdle();
-					ClearEyeTransferImage();
-					EngineExhaust.Clear();
-					Ocean.Clear();
-					Rings.Clear();
-					VolumetricTrails.Clear();
-					SceneBloom.Clear();
-					Particles.Clear();
-					SunShadows.Clear();
-					ScenePrepass.Clear();
-				}
-				xrViewports.Release();
-				ClearControllerModels();
-			}
-
+			DestroySession();
 			quitCompleted = true;
 		}
 
@@ -1296,16 +1271,27 @@ namespace KSA.XR
 		{
 			return runtimeAvailableOpenXRExtensions.Contains(extName);
 		}
-		private unsafe void CheckRequiredExtensionIsAvailable(string extName)
+
+		/// <summary>
+		/// Ensures that the specified OpenXR extension is available.
+		/// </summary>
+		/// <param name="extName">The name of the required OpenXR extension.</param>
+		/// <exception cref="Exception">Thrown when the specified OpenXR extension is not available.</exception>
+		private void CheckRequiredExtensionIsAvailable(string extName)
 		{
 			if (!runtimeAvailableOpenXRExtensions.Contains(extName))
 				throw new Exception($"A mandatory OpenXR extension is not available : {extName}");
 		}
 
+		/// <summary>
+		/// Gets the Vulkan instance extensions required by the OpenXR runtime.
+		/// </summary>
+		/// <returns>An array of required Vulkan instance extension names, or null when no valid OpenXR instance exists or the runtime
+		/// does not provide the list.</returns>
 		public string[]? GetRequiredVulkanInstanceExtensions()
 		{
 
-			if (instance.Handle == 0)
+			if (instance.Handle == 0 && systemId == 0)
 				return null;
 
 			unsafe
@@ -1324,10 +1310,14 @@ namespace KSA.XR
 			return null;
 		}
 
-
+		/// <summary>
+		/// Gets the Vulkan device extensions required by the OpenXR runtime.
+		/// </summary>
+		/// <returns>An array of required Vulkan device extension names, or null when no valid OpenXR instance exists or the runtime
+		/// does not provide the list.</returns>
 		public string[]? GetRequiredVulkanDeviceExtensions()
 		{
-			if (instance.Handle == 0)
+			if (instance.Handle == 0 && systemId == 0)
 				return null;
 
 			unsafe
