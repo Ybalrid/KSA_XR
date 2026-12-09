@@ -2,31 +2,45 @@
 
 This comparison is based on the installed `KSA.dll` and shaders from KSA **2026.11.25.5949**. In flight, `Program.RenderGame` calls `RenderViewport` for visible secondary viewports, then switches back to `MainViewport` for the desktop scene. XR leases two of the secondary viewports used by **View → Add Camera**. Sun shadows, trail shadows, screen-space cloud shadows, local light shadows, raster particles, and IVA ray tracing can move those two viewport draws to the end of the same command buffer. [Offscreen stereo rendering](offscreen-stereo.md)
 
+Exterior flight, map view, and IVA have enough scene coverage to start work on XR controls. The vehicle editor is the biggest mode gap. The desktop serves as a visual reference for normal play. Frame-rate and GPU memory tuning are deferred. [Vehicle editor](#vehicle-editor) · [Costs and side effects](offscreen-stereo.md#costs-and-side-effects-to-measure)
+
 ## Flight passes
 
-Both paths draw planetary terrain and ground clutter, vessels, the star field, atmosphere, regular clouds, and sun bloom. Orbit lines, the map grid, the radiation belt overlay, and the composited `GizmoPass` also have secondary paths. Clouds track history by viewport. The stock secondary preset uses forward lighting and leaves `UseShadows` and `UseRaytracing` clear.
+Both paths draw planetary terrain and ground clutter, vessels, the star field, atmosphere, regular clouds, and sun bloom. The atmosphere path also reaches the native aurora and terrain godray stages where those effects are enabled. Both paths queue parachute canopies through `Vehicle.UpdateParachuteRenderData`. Orbit lines, the map grid, the radiation belt overlay, and the composited `GizmoPass` also have secondary paths. Clouds track history by viewport. The stock secondary preset uses forward lighting and leaves `UseShadows` and `UseRaytracing` clear.
 
-| Desktop pass | XR coverage | Remaining work |
-| --- | --- | --- |
-| [Nozzle plume and heat shimmer](#engine-exhaust) | The native nozzle plumes stayed aligned in the headset during a burn. The draw uses per-eye depth and refraction. | — |
-| [Volumetric fireballs and explosion smoke](#explosion-volumes) | A gameplay explosion rendered in the headset. Each eye has its own depth and upscaling history. | — |
-| [Raster particles](#raster-particles), including sparks, debris meshes, and billboards | Flying debris was visible in the initial headset test. | The screen-space volumetric particle renderer needs its own view-dependent buffers and eye depth. |
-| [Volumetric engine smoke trails and trail shadows](#engine-smoke-trails) | A booster launch showed the smoke trail and its ground shadow in the headset. | The shadows follow the desktop coverage. |
-| [Ocean](#ocean) | The ocean surface, shoreline, and underwater composite rendered correctly in the headset. | — |
-| [Planetary rings](#planetary-rings) | XR draws the disk and dust. Saturn's rings matched the desktop view in the headset. | Nearby rock meshes and impostors need culling outputs sized and bounded for the eye frusta. |
-| [Sun shadows](#sun-shadows) | Terrain and vessel shadows are visible in the headset. Both eyes sample the desktop maps with per-eye transforms. | Extending coverage beyond the desktop frusta requires changes to how KSA fits the shadow maps. |
-| [Rasterized part and canopy glass](#rasterized-part-and-canopy-glass) | Raster glass was visible in the headset. | Check stereo alignment and depth occlusion in exterior view and IVA with MSAA enabled and disabled. |
-| [IVA interiors and ray-traced lighting](#ray-traced-iva-lighting) | Cabin and seated crew lighting matched the desktop in the headset. | Check canopy reflections with MSAA enabled and disabled. |
-| [Opaque prepass and ambient occlusion](#opaque-prepass-and-ambient-occlusion) | Native per-eye CACAO was visible in the initial headset test. | Check MSAA, window resize, and headset pause and resume with AO enabled. |
-| [Screen-space cloud shadows](#screen-space-cloud-shadows) | KSA evaluates clouds from each eye's depth and blends in the desktop's local shadow volume near the camera. Terrain brightness looked correct at Low in the headset. | Check placement during head motion and a desktop resize. |
-| [Clustered local lights](#clustered-local-lighting) | KSA's per-eye cluster pass uses shadows from the desktop light atlas. The desktop and headset views looked consistent in the nighttime launch-pad test. | — |
-| Planet transparency MSAA resolve | The secondary atmospheric path composites into its resolved scene target. | **Moderate to high.** The desktop uses dedicated color and transmittance targets across atmosphere and exhaust, then resolves them before glass. |
-| [Scene-wide bloom](#scene-wide-bloom) | KSA's bloom was visible in the headset. | Check window resize and headset pause and resume. |
-| [Close-up Sun mesh](#close-up-sun-mesh) | The close-up surface rendered correctly in the headset after the viewport fix. | — |
-| Selected-part highlight | Desktop only. | **Moderate.** `PartSelectedRenderer` uses a window-sized mask and main-target descriptors. Each eye needs a mask rendered from its own camera. |
-| Optional scene debug geometry | Desktop debug spheres, lines, and exhaust wireframes use separate draws. | **Small to moderate.** `GizmosRenderer.Render` takes a viewport and needs compatible draw data and an opaque draw slot. Exhaust wireframes also depend on plume camera data. |
+| Scene effect or view | Headset result |
+| --- | --- |
+| [Map view](#map-mode) | The headset followed the map camera and returned to the flight camera on exit. |
+| [Nozzle plume and heat shimmer](#engine-exhaust) | Nozzle plumes stayed aligned during a burn. Each eye supplies its own depth and refraction inputs. |
+| [Volumetric fireballs and explosion smoke](#explosion-volumes) · [Raster particles](#raster-particles) | A gameplay explosion rendered, including visible flying debris. |
+| [Engine smoke trails and trail shadows](#engine-smoke-trails) | A booster launch showed the smoke trail and its shadow on the ground. |
+| [Ocean](#ocean) | Open water, shoreline, and underwater shading rendered correctly. |
+| [Planetary rings](#planetary-rings) | Saturn's ring disk and dust looked the same as the desktop in the tested view. |
+| [Sun shadows](#sun-shadows) | Terrain and vessel shadows were visible. Coverage followed the desktop camera. |
+| [Rasterized part and canopy glass](#rasterized-part-and-canopy-glass) · [Ray-traced IVA lighting](#ray-traced-iva-lighting) | Glass was visible. Cabin and seated crew lighting matched the desktop. |
+| [Ambient occlusion](#opaque-prepass-and-ambient-occlusion) · [Screen-space cloud shadows](#screen-space-cloud-shadows) | AO was visible. The shared volume fix restored terrain brightness with cloud shadows set to Low. |
+| [Clustered local lights](#clustered-local-lighting) | A probe fitted with lights looked consistent with the desktop on the launch pad at night. |
+| [Scene-wide bloom](#scene-wide-bloom) · [Close-up Sun mesh](#close-up-sun-mesh) | Bloom was visible and the close-up Sun rendered in the correct place. |
 
-The desktop HDR scene composite and `HdrPresentPass` target the window's display color space. UI coverage mask generation and the prepass depth stamp let KSA avoid shading pixels hidden by the desktop UI. `RenderGame` also records gauge canvases, terrain export, ground-track maps, and capture work for their own outputs. An XR instrument or ground-track display could reuse those textures as inputs.
+## Remaining rendering differences
+
+| Difference | When it matters |
+| --- | --- |
+| [Vehicle editor](#vehicle-editor) | Build mode submits zero XR layers. Stereo building needs a route through `RenderEditor` and its editor geometry preparation. |
+| [Screen-space volumetric particles](#raster-particles) | Water splashes, volumetric ice shedding, and fallback explosion emitters still use a desktop-only particle draw. Sharing the simulation would leave each eye to gather, bin, and raymarch against its own depth. |
+| [Cloud shadows on the ocean](#ocean) | Water in XR uses a clear cloud-shadow volume. Sun glints and foam can differ beneath clouds even when the nearby terrain matches. The ocean draw needs the current volume and its transform in eye-relative coordinates. |
+| [Close-range ring rocks](#planetary-rings) | XR keeps the ring disk and dust at close range. Individual rocks and impostors need bounded culling outputs and draw counts at the eye extents. |
+| [Shared shadow coverage](#sun-shadows) | Turning away from the desktop view can expose the edge of its Sun shadow maps. Trail and local-light shadows also inherit the desktop's map coverage and caster selection. |
+| [Local lights on terrain and ground clutter](#clustered-local-lighting) | These shaders use forward lights. At 2644 × 2644 the native secondary budget is one, while the desktop normally allows up to eight. Several overlapping lights can illuminate the ground differently even when vessel meshes agree. |
+| Atmosphere and exhaust composition | With MSAA enabled, the desktop accumulates separate multisampled color and transmittance before resolving into the scene. The eyes composite into resolved color and use the exhaust shader's no-cloud blending path. Fine edges and plumes intersecting clouds can differ. [Engine exhaust](#engine-exhaust) · [Planetary rings](#planetary-rings) |
+| [IVA reflections](#ray-traced-iva-lighting) | Ray outputs use up to half of each eye's width and height. Canopy reflections and depth at thin edges still need comparison across MSAA settings. |
+| Part selection and debug draws | `PartSelectedRenderer` uses a desktop-sized selection mask. In-world part targeting will need feedback in the eyes. `GizmosRenderer.Render` and the exhaust debug wireframe are optional desktop draws. The regular `GizmoPass` is already in stereo. |
+
+The desktop HDR scene composite and `HdrPresentPass` target the window's display color space. The eyes normally use KSA's secondary SDR composite with tone mapping and optional CMAA2. UI coverage masking, gauge canvases, ground-track maps, terrain export, and capture work have their own desktop consumers. Gauge or map textures could feed a future VR display. [Color submitted to OpenXR](#color-submitted-to-openxr)
+
+## XR interaction
+
+The mod tracks both grips and draws the controller models. Its OpenXR action set currently supplies grip poses. Flight commands and part selection still use KSA's existing desktop inputs. A first gameplay milestone is to bind a controller button to an existing action such as KSA's map toggle. Tracked pointing and one part action would then exercise selection and feedback in the stereo scene. [OpenXR action setup](../Sources/KSA.XR/OpenXR/OpenXR.cs#L582)
 
 ## Engine exhaust
 
@@ -74,7 +88,7 @@ The native raster helper binds the desktop attachments and window extent. XR ope
 
 KSA's emitter transforms use the desktop camera as their ECL origin. Before uploading the particle camera matrices, the mod subtracts the eye origin from the desktop origin in double precision and applies that translation before the eye view transform. The particle lighting data uses the desktop origin alongside the shared instances. Each eye gets its own global uniform block and descriptor set per fenced KSA resource frame. No particle buffers or eye attachments are added. The uniform slots survive headset pauses and are released after GPU idle on teardown. [Vulkan descriptor updates](https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html)
 
-The separate screen-space volumetric particle renderer gathers and raymarches into desktop-sized scratch images using the desktop depth binding. It needs its own stereo integration.
+The separate screen-space volumetric particle renderer gathers and bins particles and raymarches into desktop-sized scratch images using the desktop depth binding. `Celestial.TrySpawnWaterSplash` and `Vehicle.TrySpawnAndUpdateLaunchParticles` use this path for `WaterSplash` and `IceDebrisVolumetric`. Stock explosions can also use its fireball and smoke emitters when the explosion volume renderer is unavailable. Stereo would need eye-specific gather and binning data, depth, and raymarch output.
 
 KSA's `Content/Core/ExplosionAssets.xml` lists metal debris and sparks alongside the fireball volumes. In `ParticleEmitterAssets.xml`, `DebrisMetalA` draws a shrapnel mesh through `PbrNoCull` and `ExplosionSparks` draws through `Pbr`. Both use the raster particle path.
 
@@ -86,7 +100,7 @@ The desktop calls `OceanRenderer.Render` before atmospheric blending in `RenderG
 
 Each eye gets a native `OceanRenderer` with its own culling, per-body bindings, and full-size refraction copies in packed HDR color and R32F depth. Those two images cost eight bytes per eye pixel before Vulkan allocation overhead. The water renderers share one native `OceanFFT` and use the desktop camera as the tangent frame for both eyes. Each eye still uses its own camera for geometry, culling, and refraction. The desktop keeps its own wave generation and simulation readback.
 
-The eye surface draw uses its viewport's atmosphere bindings and KSA's clear cloud-shadow volume. The desktop generates its cloud shadow data later in the frame.
+The eye surface draw uses its own atmosphere bindings and KSA's clear cloud-shadow volume. It still uses that clear binding when the terrain receives the current desktop cloud volume. The ocean shader uses cloud shadows for sunlight on the water, including specular highlights and foam. Bringing that shading over would require passing a matching body volume and transform to the native ocean descriptor at draw time. [Ocean cloud bindings](../Sources/KSA.XR/RenderPasses/OceanPass.cs#L298)
 
 The desktop calls `OceanRenderer.RenderUnderwater` after scene resolve at `RenderGame` IL offset `0C68`. Each eye records the same compute pass after its final color and depth resolve and before bloom and overlays. KSA binds the eye's resolved HDR color for storage reads and writes and samples its depth, including the ocean surface. The dispatch uses 8 × 8 workgroups sized from the actual eye target. The shader uses the eye camera and the surface pass's wave data to place the waterline and apply underwater absorption and scattering. The native altitude cutoff limits the dispatch to cameras near or below the surface, and the eyes use the desktop's extinction and scattering settings. [Ocean pass and hooks](../Sources/KSA.XR/RenderPasses/OceanPass.cs)
 
@@ -128,7 +142,7 @@ The headless probe on KSA 2026.11.25.5949 checked hook order, matching light-spa
 
 In `RenderGame`, the exhaust is already in the resolved HDR scene when `OverallBloomRenderer.Render` runs. Threshold Bloom spreads bright features such as hot nozzle plumes into surrounding pixels. Global Bloom applies the scene-wide blur. Both settings use KSA's Kawase compute shaders, with threshold bloom first when both are enabled.
 
-The XR hook runs just after `ResolveAttachments` in `RenderViewport`. The input includes exhaust, raster glass, mesh translucency, particles, and any orbit lines or gizmos drawn before that resolve. KSA draws the map grid and radiation belts afterward. The native bloom shaders composite into `OffscreenTarget.ColorImage`, which then feeds the eye's anti-aliasing and tone mapping. Both XR color sources pick up the bloom. Each dispatch runs outside a rendering scope and uses KSA's tracked storage-image barriers. [Bloom hooks](../Sources/KSA.XR/RenderPasses/BloomPass.cs) · [Vulkan compute dispatch scope](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatch.html)
+The XR hook runs just after `ResolveAttachments` in `RenderViewport`. The input includes exhaust, raster glass, mesh translucency, particles, and any orbit lines or gizmos drawn before that resolve. The desktop applies bloom before orbit lines and gizmos. Both paths draw the map grid and radiation belts afterward. The native bloom shaders composite into `OffscreenTarget.ColorImage`, which then feeds the eye's anti-aliasing and tone mapping. Both XR color sources pick up the bloom. Each dispatch runs outside a rendering scope and uses KSA's tracked storage-image barriers. [Bloom hooks](../Sources/KSA.XR/RenderPasses/BloomPass.cs) · [Vulkan compute dispatch scope](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatch.html)
 
 Each enabled mode allocates a native blur pyramid for each eye. KSA's allocation, dispatch sizes, and blur uniforms use that eye's extent in place of the desktop extent. The eye renderers borrow the desktop bloom sampler and copy its current Kawase settings. Each eye uploads only to the acquired KSA resource frame. With the native six-pass setup and 100-pixel height limit, a 2644 × 2644 eye uses about 9 MiB of packed HDR scratch images per mode, before allocation overhead. The scene image comes from the existing viewport lease.
 
@@ -168,7 +182,7 @@ Harmony installation passed on build 2026.11.25.5949. Headless checks covered si
 
 ## Opaque prepass and ambient occlusion
 
-The eye opaque prepass runs when ambient occlusion, screen-space cloud shadows, or clustered lights need it. It records terrain, static and dynamic parts, static objects, generic meshes, splines, opaque mesh buckets, and ground clutter just before the secondary terrain depth gate. It uses the current eye's camera, shader slot, and game resource frame. KSA's terrain prepass sets `RenderedInPrePass` to select depth-equal color rendering. XR restores that flag after drawing into the prepass so that the eye's color pass writes terrain depth to its own scene attachment. [Opaque prepass](../Sources/KSA.XR/RenderPasses/OpaquePrepass.cs)
+The eye opaque prepass runs when ambient occlusion, screen-space cloud shadows, clustered lights, or IVA ray tracing need it. It records terrain, static and dynamic parts, static objects, generic meshes, splines, opaque mesh buckets, and ground clutter just before the secondary terrain depth gate. It uses the current eye's camera, shader slot, and game resource frame. KSA's terrain prepass sets `RenderedInPrePass` to select depth-equal color rendering. XR restores that flag after drawing into the prepass so that the eye's color pass writes terrain depth to its own scene attachment. [Opaque prepass](../Sources/KSA.XR/RenderPasses/OpaquePrepass.cs)
 
 Each eye owns a `MultiRenderTarget` at its actual viewport size with the native normal, roughness, and depth formats and sample count. KSA derives the render area from those images and sets up the resolves and image barriers. The native draws use dynamic viewport and scissor. All three effects use resolved depth. AO also uses normals, and clustered lights use normals and roughness. [Vulkan render area](https://docs.vulkan.org/refpages/latest/refpages/source/VkRenderingInfo.html) · [Vulkan dynamic state lifetime](https://docs.vulkan.org/guide/latest/dynamic_state.html#dynamic-state-lifetime)
 
@@ -177,8 +191,6 @@ KSA allocates its CACAO working images, sampling texture, pipelines, and descrip
 The terrain, ground clutter, part, static object, and opaque mesh draws sample the current-frame AO texture for their eye. An eye without a current result uses KSA's white AO texture. Turning off AO releases its CACAO resources after GPU idle. Cloud shadows and clustered lights can continue to use the prepass. Eye resources survive an ordinary headset pause. XR teardown and native prepass disposal release the consumers before the eye prepass. A change to eye extent or the native prepass target rebuilds the prepass and its consumers. A change to AO quality rebuilds the CACAO resources.
 
 The part-only prepass previously kept the desktop and headset updating in exterior view and IVA through a window resize. The combined headless check used 2644 × 2644 and 1281 × 1001 eyes against a 1920 × 1200 desktop at one and four samples. It checked the native render areas, resolves, viewport and scissor, terrain state restoration, AO rebuild dimensions, and each eye’s descriptor and matrices. The initial headset test showed AO working. Further live checks cover contact shading with MSAA, window resize, and headset pause and resume with AO enabled.
-
-Pass-level profiling is deferred until the missing scene effects are in place.
 
 ## Screen-space cloud shadows
 
@@ -236,4 +248,4 @@ Harmony installation and the headless probe passed on build 5949. The probe chec
 
 The secondary composite shader writes SDR display values into the float target. Blitting directly into sRGB would apply a second encoding. The mod blits and applies the existing FOV crop into a shared 8-bit UNORM image with the same channel order as the swapchain, then copies the bytes to the sRGB image. OpenXR interprets the submitted values as sRGB. This uses the game's secondary-view SDR tone curve, including when the desktop has HDR enabled. [Vulkan blit conversion](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdBlitImage.html) · [Vulkan image copy](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdCopyImage.html) · [OpenXR swapchain color spaces](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/rendering.adoc#swapchain-image-management)
 
-The resolved-color path previously matched the desktop monitor by eye. Headset checks for the final composite should compare brightness and edge quality with CMAA2 enabled and disabled.
+The headset image looked good after switching to the secondary composite. CMAA2 edge quality with the setting enabled and disabled still needs a direct comparison. The projection views send color, pose, and FOV to the runtime. Depth stays in KSA's rendering path. [Eye projection layer](../Sources/KSA.XR/OpenXR/StereoFrames.cs#L375)
