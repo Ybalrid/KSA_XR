@@ -39,19 +39,22 @@ namespace KSA.XR.RenderPasses
 		private ClusteredLightPass.ShadowSample? localShadows;
 
 		internal bool HasResources => eyes.HasValue;
+		internal IvaRaytracing IvaLighting { get; } = new();
 
 		internal void Prepare(Renderer currentRenderer, IViewport? left, IViewport? right)
 		{
 			preparedFrame = null;
 			cloudVolume = null;
 			localShadows = null;
+			IvaLighting.ResetFrame();
 			var useAo = AmbientOcclusionPatches.Installed && GameSettings.ShowAmbientOcclusion();
 			var cloudInputs = CloudShadowPassPatches.Installed && GameSettings.ShowClouds() &&
 				GameSettings.Current.Graphics.CloudShadows != GameSettings.CloudShadows.Off && Program.Instance is { } program
 				? CloudShadowPass.FindInputs(program, left) ?? CloudShadowPass.FindInputs(program, right)
 				: null;
 			var lightSystem = ClusteredLightPassPatches.Installed ? Program.LightSystem as ClusteredLightSystem : null;
-			if (!useAo && cloudInputs == null && lightSystem == null)
+			var raytracing = IvaRaytracing.GetSource();
+			if (!useAo && cloudInputs == null && lightSystem == null && raytracing == null)
 			{
 				ReleaseWhenIdle();
 				return;
@@ -74,7 +77,9 @@ namespace KSA.XR.RenderPasses
 				try
 				{
 					ReleaseWhenIdle();
-					eyes = CreateTargets(currentRenderer, source, samples, leftSize, rightSize);
+					eyes = CreatePair(eye => eye == 0
+						? CreateTarget(currentRenderer, source, leftSize, "XR Left opaque prepass")
+						: CreateTarget(currentRenderer, source, rightSize, "XR Right opaque prepass"));
 					renderer = currentRenderer;
 					owner = currentOwner;
 					template = source;
@@ -90,7 +95,10 @@ namespace KSA.XR.RenderPasses
 			PrepareAmbientOcclusion(useAo);
 			PrepareCloudShadows(cloudInputs);
 			PrepareClusteredLighting(lightSystem);
-			if (occlusion.HasValue || cloudShadows.HasValue || clusteredLighting.HasValue) preparedFrame = Program.FrameNumber;
+			var targets = eyes!.Value;
+			IvaLighting.Prepare(currentRenderer, raytracing, left, right, targets.Left, targets.Right, currentOwner);
+			if (occlusion.HasValue || cloudShadows.HasValue || clusteredLighting.HasValue || IvaLighting.NeedsDeferredEyes)
+				preparedFrame = Program.FrameNumber;
 		}
 
 		private void PrepareClusteredLighting(ClusteredLightSystem? source)
@@ -158,21 +166,17 @@ namespace KSA.XR.RenderPasses
 			}
 		}
 
-		private static (PrePassData Left, PrePassData Right) CreateTargets(Renderer renderer, MultiRenderTarget source,
-			VkSampleCountFlags samples, int2 leftSize, int2 rightSize)
+		internal static PrePassData CreateTarget(Renderer renderer, MultiRenderTarget source, int2 size, string name)
 		{
 			if (source.ColorImage is not [{ } normals, { } roughness] || source.DepthImage is not { } depth)
 				throw new InvalidOperationException("KSA's opaque prepass needs normal, roughness and depth images.");
 
-			VkFormat[] formats = [normals.Format, roughness.Format];
-			return CreatePair(eye => eye == 0 ? Create("XR Left opaque prepass", leftSize) : Create("XR Right opaque prepass", rightSize));
-
 			// PrePassData.Build would allocate at the window extent. Only the
 			// formats and sample count come from KSA's desktop pipeline target.
-			PrePassData Create(string name, int2 size) => new(name)
+			return new PrePassData(name)
 			{
-				Target = new MultiRenderTarget(renderer, name, new VkExtent2D(size.X, size.Y), formats,
-					depth.Format, 1, samples, inPreserveMultisampleAttachments: true)
+				Target = new MultiRenderTarget(renderer, name, new VkExtent2D(size.X, size.Y), [normals.Format, roughness.Format],
+					depth.Format, 1, source.Samples, inPreserveMultisampleAttachments: true)
 			};
 		}
 
@@ -215,15 +219,17 @@ namespace KSA.XR.RenderPasses
 
 			var lighting = clusteredLighting is { } clusters ? eye == 0 ? clusters.Left : clusters.Right : null;
 			bool needsClusteredLighting = lighting?.NeedsPrepass(viewport) == true;
-			if (!needsClusteredLighting && !cloudShadows.HasValue && !occlusion.HasValue) return;
+			var iva = IvaLighting.GetRecordingEye(viewport, commandBuffer, frameIndex);
+			if (!needsClusteredLighting && !cloudShadows.HasValue && !occlusion.HasValue && iva == null) return;
 
 			ref var camera = ref GlobalShaderBindings.CameraData(viewport.ShaderSlot);
 			Native.BeginRendering(commandBuffer, data);
-			try { DrawOpaqueGeometry(commandBuffer, viewport, frameIndex, camera); }
+			try { DrawOpaqueGeometry(commandBuffer, viewport, frameIndex, camera, iva?.Parts); }
 			finally { data.Target.EndRendering(commandBuffer); }
 			if (cloudShadows is { } clouds) (eye == 0 ? clouds.Left : clouds.Right).Render(commandBuffer, viewport, frameIndex, cloudVolume);
 			if (occlusion is { } ao) (eye == 0 ? ao.Left : ao.Right).Render(commandBuffer, camera);
 			if (needsClusteredLighting) lighting!.Render(commandBuffer, viewport, frameIndex, localShadows);
+			if (iva != null) IvaLighting.TraceEye(iva, eye, commandBuffer, frameIndex);
 		}
 
 		internal void RestoreClusteredLighting(int eye)
@@ -273,7 +279,8 @@ namespace KSA.XR.RenderPasses
 				? (eye == 0 ? pair.Left : pair.Right).GetSamplingSet()
 				: default;
 
-		private static void DrawOpaqueGeometry(CommandBuffer commandBuffer, IViewport viewport, int frameIndex, in UboCameraData camera)
+		private static void DrawOpaqueGeometry(CommandBuffer commandBuffer, IViewport viewport, int frameIndex, in UboCameraData camera,
+			IvaRaytracedParts? iva)
 		{
 			var terrain = viewport.HasAny(ViewportOptionFlags.RenderTerrain) ? Program.GetPlanetRenderer() : null;
 			if (terrain != null)
@@ -287,7 +294,10 @@ namespace KSA.XR.RenderPasses
 			}
 
 			if (viewport.HasAny(ViewportOptionFlags.RenderPartModels))
-				PartModelRenderer.PrePassData.WriteCommands(commandBuffer, viewport, frameIndex);
+			{
+				if (iva != null) iva.DrawOpaquePrepass(commandBuffer, viewport, frameIndex);
+				else PartModelRenderer.PrePassData.WriteCommands(commandBuffer, viewport, frameIndex);
+			}
 			StaticObjectRenderer.WriteCommandsPrePass(commandBuffer, viewport, frameIndex);
 			GenericMeshRenderer.WriteCommandsPrePass(commandBuffer, viewport, frameIndex);
 			SplineRenderer.WriteCommandsPrePass(commandBuffer, viewport, frameIndex);
@@ -324,14 +334,18 @@ namespace KSA.XR.RenderPasses
 			aoFailed = false;
 			failedCloudInputs = null;
 			failedLightSystem = null;
-			try { DisposePair(ref clusteredLighting); }
+			try { IvaLighting.Clear(); }
 			finally
 			{
-				try { DisposePair(ref cloudShadows); }
+				try { DisposePair(ref clusteredLighting); }
 				finally
 				{
-					try { DisposePair(ref occlusion); }
-					finally { DisposePair(ref eyes); }
+					try { DisposePair(ref cloudShadows); }
+					finally
+					{
+						try { DisposePair(ref occlusion); }
+						finally { DisposePair(ref eyes); }
+					}
 				}
 			}
 		}

@@ -48,7 +48,7 @@ namespace KSA.XR.Runtime
 			if (ModInit.openxr is { } xr && xr.TryGetStereoEye(viewport, out int eye, out _) &&
 				(xr.SunShadows.HasSamples(Program.FrameNumber, frameIndex) || ParticlePassPatches.NeedsEyeView(program, frameIndex) ||
 					xr.VolumetricTrails.NeedsTrailShadows || xr.ScenePrepass.NeedsCloudShadows(viewport, eye) ||
-					xr.ScenePrepass.NeedsLocalShadows(viewport, eye)))
+					xr.ScenePrepass.NeedsLocalShadows(viewport, eye) || xr.ScenePrepass.IvaLighting.NeedsDeferredEyes))
 			{
 				eyes |= 1 << eye;
 				return;
@@ -58,8 +58,11 @@ namespace KSA.XR.Runtime
 
 		private static void RecordDeferredViews(Program program, CommandBuffer commandBuffer, int frameIndex, int eyes)
 		{
-			if (eyes != 0 && ModInit.openxr is { } xr)
-				xr.SunShadows.RecordDeferredViews(xr, program, commandBuffer, frameIndex, eyes, renderViewport);
+			if (eyes == 0 || ModInit.openxr is not { } xr) return;
+			var ivaLighting = xr.ScenePrepass.IvaLighting;
+			ivaLighting.BeginRecording(commandBuffer, frameIndex, eyes);
+			try { xr.SunShadows.RecordDeferredViews(xr, program, commandBuffer, frameIndex, eyes, renderViewport); }
+			finally { ivaLighting.EndRecording(); }
 		}
 
 		private static IEnumerable<CodeInstruction> DeferEyeViews(IEnumerable<CodeInstruction> instructions, ILGenerator generator)

@@ -51,6 +51,8 @@ namespace KSA.XR.RenderPasses
 			// The glass draw handles color and atmosphere barriers. Prepare the depth
 			// attachment it loads, which can differ from the resolved DepthImage.
 			commandBuffer.PipelineBarrier2(depth, ImageBarrierInfo.Presets.DepthStencilAttachmentReadWrite);
+			if (ModInit.openxr?.ScenePrepass.IvaLighting.GetRecordingEye(viewport, commandBuffer, frameIndex, traced: true) is { } eye &&
+				eye.Parts.DrawGlass(commandBuffer, viewport, frameIndex, eye.GlassSet)) return;
 			Glass.WriteCommandsColor(commandBuffer, viewport, frameIndex);
 		}
 
@@ -73,7 +75,10 @@ namespace KSA.XR.RenderPasses
 		private static ByteSize? ShadowOffset(CascadedShadowSystem shadows, IViewport viewport) =>
 			IsStereoEye(viewport) ? shadows.UnShadowedDescriptorDynamicOffset : shadows.DescriptorDynamicOffset;
 
-		private static IEnumerable<CodeInstruction> UseSecondaryLighting(IEnumerable<CodeInstruction> instructions)
+		private static IEnumerable<CodeInstruction> UseSecondaryLighting(IEnumerable<CodeInstruction> instructions) =>
+			RouteSecondaryLighting(instructions, OpCodes.Ldarg_1);
+
+		internal static IEnumerable<CodeInstruction> RouteSecondaryLighting(IEnumerable<CodeInstruction> instructions, OpCode loadViewport)
 		{
 			var codes = instructions.ToList();
 			var shadows = typeof(CascadedShadowSystem);
@@ -89,7 +94,7 @@ namespace KSA.XR.RenderPasses
 				if (matches.Length != 1)
 					throw new InvalidOperationException($"Expected one call to {original.Name} in the native glass draw.");
 				var call = matches[0];
-				InsertBefore(codes, codes.IndexOf(call), [new(OpCodes.Ldarg_1)]);
+				InsertBefore(codes, codes.IndexOf(call), [new(loadViewport)]);
 				call.opcode = OpCodes.Call;
 				call.operand = AccessTools.DeclaredMethod(typeof(GlassPassPatches), replacement);
 			}

@@ -27,7 +27,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `OpenXR.cs` manages the instance, runtime events, session and swapchain allocation, and view location.
   - `SessionLifecycle.cs` handles READY and STOPPING, stereo-frame reset on pause and resume, and the session state exposed to the debug UI.
   - `StereoFrames.cs` prepares and completes stereo frames, tracks eye outputs, and copies them into the OpenXR swapchain images.
-  - `EyeRenderOrder.cs` schedules leased eye draws after the desktop when they need fresh Sun, trail, cloud, or local light shadow inputs or updated particle buffers.
+  - `EyeRenderOrder.cs` schedules leased eye draws after the desktop when they need fresh shadow data, updated particle buffers, or the IVA ray scene.
   - `XrViewports.cs` manages secondary viewport leases, eye camera setup, and Harmony frame hooks.
   - `XrFovMapping.cs` computes symmetric render frusta and crop rectangles for fixed-FOV runtimes.
   - `VulkanInitPatches.cs` injects the required Vulkan extensions and captures the game's device and graphics queue bindings.
@@ -46,6 +46,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `ExhaustPass.cs` reuses KSA's prepared nozzle plumes and records the native exhaust effect with per-eye resources. [Engine exhaust](docs/render-path-differences.md#engine-exhaust)
   - `GizmoPassPatches.cs` sizes KSA's shared gizmo color and depth attachments for every registered gizmo view. [Gizmo attachments](docs/offscreen-stereo.md#eye-resolution)
   - `GlassPass.cs` records KSA's raster glass draw with the eye attachments and secondary lighting after transparency preparation. [Rasterized part and canopy glass](docs/render-path-differences.md#rasterized-part-and-canopy-glass)
+  - `IvaRaytracing.cs`, `IvaRaytracingEye.cs`, and `IvaRaytracedParts.cs` reuse the desktop cockpit TLAS with separate eye prepasses, ray images, filters, and part draws. [Ray-traced IVA lighting](docs/render-path-differences.md#ray-traced-iva-lighting)
   - `OceanPass.cs` records the native ocean surface and underwater composite with per-eye color and depth and wave data shared between the eyes. [Ocean](docs/render-path-differences.md#ocean)
   - `OpaquePrepass.cs` records the native opaque scene into eye-sized depth, normal, and roughness attachments shared by AO, cloud shadows, and clustered local lights. [Opaque prepass](docs/render-path-differences.md#opaque-prepass-and-ambient-occlusion)
   - `ParticlePass.cs` draws native mesh and billboard particles using eye depth and camera matrices rebased to the desktop particle origin. [Raster particles](docs/render-path-differences.md#raster-particles)
@@ -144,6 +145,11 @@ KSA owns the eye render targets and their resize lifecycle. Check ownership, act
 
 - Borrow plume segments only after the native finalize step. Route the volumetric gate and native segment packer together. The packer selects LOD per view and runs sequentially. Keep the eye shadow builders' private managers in line mode and generate the shared cascade arrays on the desktop.
 - Capture after the native desktop cascade pass, including its fragment and compute read barrier. Match the body, game and resource frame, command buffer, and texture identity and generations. Publish adjusted centers to each eye's scene lighting slot and to its native volume parameters. The raymarch descriptors must point to the same desktop moments and transmittance arrays as the scene shaders. [Engine smoke trails](docs/render-path-differences.md#engine-smoke-trails)
+
+### Shared IVA ray scene
+
+- Match the desktop TLAS and instance buffer after KSA records its ray-read barrier. The TLAS rotates its own slots independently of the game resource frame. Rebase eye inverse views into the desktop ECL origin before dispatch.
+- Keep each eye's descriptor contents valid through submission. Route eligible parts to the ray-lit draws only when both eyes can use the current scene. Preserve draw indices when masking the regular draws and keep the original raster batches for fallback. Validate eye attachment, ray and filter extents independently. [Ray-traced IVA lighting](docs/render-path-differences.md#ray-traced-iva-lighting)
 
 ### Session pause and resume
 

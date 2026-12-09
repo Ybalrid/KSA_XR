@@ -1259,7 +1259,6 @@ namespace KSA.XR
 			return true;
 		}
 
-
 		/// <summary>
 		/// Destroys the OpenXR session and releases its associated resources.
 		/// </summary>
