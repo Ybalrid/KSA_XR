@@ -47,16 +47,17 @@ namespace KSA.XR.RenderPasses
 			cloudVolume = null;
 			localShadows = null;
 			IvaLighting.ResetFrame();
-			var useAo = AmbientOcclusionPatches.Installed && GameSettings.ShowAmbientOcclusion();
-			var cloudInputs = CloudShadowPassPatches.Installed && GameSettings.ShowClouds() &&
+			bool editor = Program.EditorFlag;
+			var useAo = !editor && AmbientOcclusionPatches.Installed && GameSettings.ShowAmbientOcclusion();
+			var cloudInputs = !editor && CloudShadowPassPatches.Installed && GameSettings.ShowClouds() &&
 				GameSettings.Current.Graphics.CloudShadows != GameSettings.CloudShadows.Off && Program.Instance is { } program
 				? CloudShadowPass.FindInputs(program, left) ?? CloudShadowPass.FindInputs(program, right)
 				: null;
 			var lightSystem = ClusteredLightPassPatches.Installed ? Program.LightSystem as ClusteredLightSystem : null;
-			var raytracing = IvaRaytracing.GetSource();
+			var raytracing = editor ? null : IvaRaytracing.GetSource();
 			if (!useAo && cloudInputs == null && lightSystem == null && raytracing == null)
 			{
-				ReleaseWhenIdle();
+				if (!editor) ReleaseWhenIdle();
 				return;
 			}
 
@@ -92,12 +93,15 @@ namespace KSA.XR.RenderPasses
 				}
 			}
 
-			PrepareAmbientOcclusion(useAo);
-			PrepareCloudShadows(cloudInputs);
 			PrepareClusteredLighting(lightSystem);
-			var targets = eyes!.Value;
-			IvaLighting.Prepare(currentRenderer, raytracing, left, right, targets.Left, targets.Right, currentOwner);
-			if (occlusion.HasValue || cloudShadows.HasValue || clusteredLighting.HasValue || IvaLighting.NeedsDeferredEyes)
+			if (!editor)
+			{
+				PrepareAmbientOcclusion(useAo);
+				PrepareCloudShadows(cloudInputs);
+				var targets = eyes!.Value;
+				IvaLighting.Prepare(currentRenderer, raytracing, left, right, targets.Left, targets.Right, currentOwner);
+			}
+			if (clusteredLighting.HasValue || (!editor && (occlusion.HasValue || cloudShadows.HasValue || IvaLighting.NeedsDeferredEyes)))
 				preparedFrame = Program.FrameNumber;
 		}
 
@@ -207,8 +211,9 @@ namespace KSA.XR.RenderPasses
 
 		internal void Record(OpenXR xr, CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
 		{
+			int eye = xr.GetRecordingEyeIndex(viewport);
 			if (preparedFrame != Program.FrameNumber || eyes is not { } pair ||
-				!xr.TryGetStereoEye(viewport, out int eye, out _) || !ReferenceEquals(Program.RenderedViewport, viewport) ||
+				eye < 0 || !ReferenceEquals(Program.RenderedViewport, viewport) ||
 				(uint)frameIndex >= (uint)renderer!.MaxFramesInFlight)
 				return;
 
@@ -219,17 +224,33 @@ namespace KSA.XR.RenderPasses
 
 			var lighting = clusteredLighting is { } clusters ? eye == 0 ? clusters.Left : clusters.Right : null;
 			bool needsClusteredLighting = lighting?.NeedsPrepass(viewport) == true;
-			var iva = IvaLighting.GetRecordingEye(viewport, commandBuffer, frameIndex);
-			if (!needsClusteredLighting && !cloudShadows.HasValue && !occlusion.HasValue && iva == null) return;
+			// The editor enclosure shader samples the clustered irradiance images.
+			// Keep the cached flight effects ready for the return to flight.
+			bool editor = Program.EditorFlag;
+			var skyShadows = editor ? null : cloudShadows;
+			var ambientOcclusion = editor ? null : occlusion;
+			var iva = editor ? null : IvaLighting.GetRecordingEye(viewport, commandBuffer, frameIndex);
+			if (!needsClusteredLighting && !skyShadows.HasValue && !ambientOcclusion.HasValue && iva == null) return;
 
 			ref var camera = ref GlobalShaderBindings.CameraData(viewport.ShaderSlot);
-			Native.BeginRendering(commandBuffer, data);
-			try { DrawOpaqueGeometry(commandBuffer, viewport, frameIndex, camera, iva?.Parts); }
-			finally { data.Target.EndRendering(commandBuffer); }
-			if (cloudShadows is { } clouds) (eye == 0 ? clouds.Left : clouds.Right).Render(commandBuffer, viewport, frameIndex, cloudVolume);
-			if (occlusion is { } ao) (eye == 0 ? ao.Left : ao.Right).Render(commandBuffer, camera);
-			if (needsClusteredLighting) lighting!.Render(commandBuffer, viewport, frameIndex, localShadows);
-			if (iva != null) IvaLighting.TraceEye(iva, eye, commandBuffer, frameIndex);
+			using (RenderProfileCapture.Tag(commandBuffer, RenderProfileCapture.OpaquePrepass))
+			{
+				Native.BeginRendering(commandBuffer, data);
+				try { DrawOpaqueGeometry(commandBuffer, viewport, frameIndex, camera, iva?.Parts); }
+				finally { data.Target.EndRendering(commandBuffer); }
+			}
+			if (skyShadows is { } clouds)
+				using (RenderProfileCapture.Tag(commandBuffer, RenderProfileCapture.CloudShadows))
+					(eye == 0 ? clouds.Left : clouds.Right).Render(commandBuffer, viewport, frameIndex, cloudVolume);
+			if (ambientOcclusion is { } ao)
+				using (RenderProfileCapture.Tag(commandBuffer, RenderProfileCapture.AmbientOcclusion))
+					(eye == 0 ? ao.Left : ao.Right).Render(commandBuffer, camera);
+			if (needsClusteredLighting)
+				using (RenderProfileCapture.Tag(commandBuffer, RenderProfileCapture.ClusteredLights))
+					lighting!.Render(commandBuffer, viewport, frameIndex, localShadows);
+			if (iva != null)
+				using (RenderProfileCapture.Tag(commandBuffer, RenderProfileCapture.IvaRaytracing))
+					IvaLighting.TraceEye(iva, eye, commandBuffer, frameIndex);
 		}
 
 		internal void RestoreClusteredLighting(int eye)

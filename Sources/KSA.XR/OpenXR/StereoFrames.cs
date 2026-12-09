@@ -21,6 +21,7 @@ namespace KSA.XR
 		private readonly (int2 Min, int2 Max)[] eyeSourceRectangles = new (int2, int2)[2];
 		private global::Core.Renderer? recordingRenderer;
 		private ulong recordingGameFrame;
+		private bool recordingEditor;
 		private doubleQuat eyeAnchorRotation;
 		private bool stereoPreparationVisited;
 		private bool gameFrameSubmitted;
@@ -139,6 +140,7 @@ namespace KSA.XR
 		{
 			xrViewports.SetVisible(false);
 			recordingRenderer = null;
+			recordingEditor = false;
 			gameFrameSubmitted = false;
 			Array.Clear(recordedEyes);
 		}
@@ -159,8 +161,9 @@ namespace KSA.XR
 			try
 			{
 				HandleAllPendingXREvents();
+				bool editor = Program.EditorFlag;
 				if (!hasSessionBegan || !BeginStereoFrame() || stereoTransferFailed ||
-					Program.EditorFlag || Program.RendererRebuildNeeded) return;
+					Program.RendererRebuildNeeded || (editor && (!VehicleEditorPassPatches.Installed || Program.Editor == null))) return;
 
 				for (int eye = 0; eye < eyeRenderTargetSizes.Length; ++eye)
 				{
@@ -170,7 +173,9 @@ namespace KSA.XR
 					if (color == null) return;
 					if (color.Format != eyeSourceFormat)
 						throw new InvalidOperationException($"XR eye source format changed from {eyeSourceFormat} to {color.Format}.");
-					if (xrViewports.GetViewport(eye) is { } viewport &&
+					var viewport = xrViewports.GetViewport(eye);
+					if (editor && !VehicleEditorPassPatches.HasEyeAttachments(viewport)) return;
+					if (!editor && viewport != null &&
 						(viewport.OptionFlags & ViewportOptionFlags.RenderGizmos) != 0 &&
 						!GizmoPassResizePatch.Covers(color.Width, color.Height))
 						throw new InvalidOperationException($"XR {(EyeIndex)eye} needs shared gizmo attachments at least {color.Width}x{color.Height}.");
@@ -182,6 +187,7 @@ namespace KSA.XR
 
 				eyeAnchorRotation = xrViewports.PrepareCameras(Program.MainViewport, eyeViews, symetricalEyeFov, dt);
 				recordingGameFrame = Program.FrameNumber;
+				recordingEditor = editor;
 				recordingRenderer = Program.GetRenderer();
 				if (OpaquePrepassPatches.Installed)
 					ScenePrepass.Prepare(recordingRenderer, xrViewports.GetViewport(0), xrViewports.GetViewport(1));
@@ -196,16 +202,22 @@ namespace KSA.XR
 			}
 		}
 
-		internal bool TryGetStereoEye(IViewport viewport, out int eye, out doubleQuat anchorRotation)
+		internal int GetRecordingEyeIndex(IViewport viewport) =>
+			recordingRenderer != null && Program.FrameNumber == recordingGameFrame && Program.EditorFlag == recordingEditor
+				? xrViewports.IndexOf(viewport) : -1;
+
+		internal bool TryGetStereoEye(IViewport viewport, out int eye, out doubleQuat anchorRotation, bool includeEditor = false)
 		{
-			eye = recordingRenderer != null && Program.FrameNumber == recordingGameFrame ? xrViewports.IndexOf(viewport) : -1;
+			// The flight pass hooks depend on preparation that RenderEditor does not run.
+			eye = recordingEditor && !includeEditor ? -1 : GetRecordingEyeIndex(viewport);
 			anchorRotation = eyeAnchorRotation;
 			return eye >= 0;
 		}
 
 		internal void RecordEyeOutput(IViewport viewport)
 		{
-			if (!TryGetStereoEye(viewport, out int eye, out _)) return;
+			int eye = GetRecordingEyeIndex(viewport);
+			if (eye < 0) return;
 			if (GetEyeCopySource(eye) is { } color)
 				recordedEyes[eye] = new RecordedEye(color, color.Image, color.Generation);
 		}
@@ -270,6 +282,7 @@ namespace KSA.XR
 
 			if (copied)
 			{
+				RenderProfileCapture.RecordProjection();
 				lastStereoError = null;
 				if (!loggedFirstStereoFrame)
 				{
@@ -365,7 +378,9 @@ namespace KSA.XR
 				var submit = new VkSubmitInfo { CommandBuffers = &command, CommandBufferCount = 1 };
 				queue.Submit(new Span<VkSubmitInfo>(&submit, 1), copyFence);
 				submitted = true;
+				long fenceWaitStart = RenderProfileCapture.Timestamp();
 				var copyResult = device.WaitForFences(fences, true, (nint)(-1));
+				RenderProfileCapture.RecordCopyFenceWait(fenceWaitStart);
 				if (copyResult != VkResult.Success)
 					throw new InvalidOperationException($"Waiting for the XR copy fence failed: {copyResult}.");
 				completed = true;

@@ -44,6 +44,7 @@ namespace KSA.XR
 			bool glass = GlassPassPatches.Install();
 			return
 			[
+				("Render profiling", RenderProfilePatches.Install()),
 				("Engine exhaust", ExhaustPassPatches.Install()),
 				("Ocean", OceanPassPatches.Install()),
 				("Planetary rings", RingPassPatches.Install()),
@@ -58,6 +59,7 @@ namespace KSA.XR
 				("Clustered local lighting", opaquePrepass && eyeOrder && ClusteredLightPassPatches.Install()),
 				("IVA ray-traced lighting", opaquePrepass && eyeOrder && glass && IvaRaytracingPatches.Install()),
 				("Eye render order", eyeOrder),
+				("Vehicle editor stereo", eyeOrder && VehicleEditorPassPatches.Install()),
 				("Sun shadows", eyeOrder && SunShadowPassPatches.Install()),
 				("Raster particles", eyeOrder && ParticlePassPatches.Install())
 			];
@@ -75,12 +77,15 @@ namespace KSA.XR
 		[StarMapAfterOnFrame]
 		public void OnFrame(double time, double dt)
 		{
+			long start = RenderProfileCapture.Timestamp();
 			openxr?.OnFrame(dt);
+			RenderProfileCapture.EndCallback(openxr, start);
 		}
 
 		[StarMapUnload]
 		public void Unload()
 		{
+			RenderProfileCapture.Cancel();
 			openxr?.Quit();
 		}
 	}

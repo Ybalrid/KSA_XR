@@ -197,8 +197,9 @@ namespace KSA.XR.RenderPasses
 
 		private static void RestoreBinding(IViewport __1)
 		{
-			if (ModInit.openxr is { } xr && xr.TryGetStereoEye(__1, out int eye, out _))
-				xr.ScenePrepass.RestoreClusteredLighting(eye);
+			if (ModInit.openxr is not { } xr) return;
+			int eye = xr.GetRecordingEyeIndex(__1);
+			if (eye >= 0) xr.ScenePrepass.RestoreClusteredLighting(eye);
 		}
 
 		private static void CaptureShadows(ClusteredLightSystem __instance, CommandBuffer __0, IViewport __1, int __2) =>

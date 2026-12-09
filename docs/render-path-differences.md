@@ -2,7 +2,7 @@
 
 This comparison is based on the installed `KSA.dll` and shaders from KSA **2026.11.25.5949**. In flight, `Program.RenderGame` calls `RenderViewport` for visible secondary viewports, then switches back to `MainViewport` for the desktop scene. XR leases two of the secondary viewports used by **View → Add Camera**. Sun shadows, trail shadows, screen-space cloud shadows, local light shadows, raster particles, and IVA ray tracing can move those two viewport draws to the end of the same command buffer. [Offscreen stereo rendering](offscreen-stereo.md)
 
-Exterior flight, map view, and IVA have enough scene coverage to start work on XR controls. The vehicle editor is the biggest mode gap. The desktop serves as a visual reference for normal play. Frame-rate and GPU memory tuning are deferred. [Vehicle editor](#vehicle-editor) · [Costs and side effects](offscreen-stereo.md#costs-and-side-effects-to-measure)
+Exterior flight, map view, and IVA have enough scene coverage to start work on XR controls. The vehicle editor has a first stereo path for its 3D assembly scene. The desktop serves as a visual reference for normal play. Orbital flight captures compare the cost of the desktop and three XR eye resolutions. [Vehicle editor](#vehicle-editor) · [Measured orbital flight](offscreen-stereo.md#measured-orbital-flight)
 
 ## Flight passes
 
@@ -26,7 +26,7 @@ Both paths draw planetary terrain and ground clutter, vessels, the star field, a
 
 | Difference | When it matters |
 | --- | --- |
-| [Vehicle editor](#vehicle-editor) | Build mode submits zero XR layers. Stereo building needs a route through `RenderEditor` and its editor geometry preparation. |
+| [Vehicle editor](#vehicle-editor) | The 3D assembly scene works in the headset. Editing uses the desktop panels and mouse. |
 | [Screen-space volumetric particles](#raster-particles) | Water splashes, volumetric ice shedding, and fallback explosion emitters still use a desktop-only particle draw. Sharing the simulation would leave each eye to gather, bin, and raymarch against its own depth. |
 | [Cloud shadows on the ocean](#ocean) | Water in XR uses a clear cloud-shadow volume. Sun glints and foam can differ beneath clouds even when the nearby terrain matches. The ocean draw needs the current volume and its transform in eye-relative coordinates. |
 | [Close-range ring rocks](#planetary-rings) | XR keeps the ring disk and dust at close range. Individual rocks and impostors need bounded culling outputs and draw counts at the eye extents. |
@@ -162,7 +162,15 @@ The native secondary path provides a usable baseline. Adding effects independent
 
 ## Vehicle editor
 
-The headset goes blank in vehicle build mode. With `Program.EditorFlag` set, `Program.Render` dispatches to `RenderEditor`, which draws the main viewport and skips the secondary viewport loop in `RenderGame`. The mod also checks `EditorFlag` during stereo preparation and ends the XR frame with zero layers in this mode. Editor stereo would need eye draws through the editor path and access to its prepared part geometry. [XR frame preparation and submission](../Sources/KSA.XR/OpenXR/StereoFrames.cs)
+With `Program.EditorFlag` set, `Program.Render` dispatches to `RenderEditor`. It still calls `UpdateShaderData` and `UpdateRenderingResources` first. The resource update builds the primary rocket, detached part trees, enclosure, and editor spotlights for each visible viewport. It normally computes `GetMatrixAsmb2Ego` using the desktop camera for every viewport. The mod uses the corresponding eye camera for that call when building each leased eye's batches, so the part matrices and eye view uniforms share the same origin. [Editor origin hook](../Sources/KSA.XR/RenderPasses/VehicleEditorPass.cs)
+
+After the desktop editor composite and UI have closed their rendering scopes, the mod calls `RenderViewport` once per eye before `GpuProfiler.EndFrame` and the end of the acquired graphics command buffer. It checks the eye-owned color, depth, and composite extents, enables the secondary vehicle and part draws for those calls, and restores the viewport options and active desktop viewport afterward. The native mesh draws set the viewport and scissor from the active eye's size. The secondary renderer resolves and composites to the usual XR sources. The desktop handles the editor panels, selection gizmos, and input. [Editor draw hook](../Sources/KSA.XR/RenderPasses/VehicleEditorPass.cs) · [Frame sequence](offscreen-stereo.md#frame-sequence)
+
+The first headset test showed black. A capture from the editor with one part recorded 180 complete stereo submissions at 3036 × 3036 per eye. Both eye regions contained the enclosure's generic mesh draw, vehicle instancing, and the final composite. KSA's `GenericMesh.frag` gets local spotlight illumination from clustered irradiance, and the initial editor path used forward lighting alone. Build mode now runs the same eye-sized opaque prepass and light clustering used in flight. KSA's existing editor spotlights and current desktop atlas feed both eyes, with light positions rebased to each camera. [Opaque prepass](../Sources/KSA.XR/RenderPasses/OpaquePrepass.cs) · [Clustered light pass](../Sources/KSA.XR/RenderPasses/ClusteredLightPass.cs)
+
+Harmony installation and the headless checks passed on build 5949. The probes checked per-eye camera selection, unequal extents, same-frame output tracking, editor light dispatch, and restoration of the native lighting bindings. The headset retest confirmed that the editor scene was visible after the clustered lighting change.
+
+Tracked controller meshes enter the same eye buckets in the editor as in flight. They use the eye pose and camera anchor from the current stereo frame, and the editor prepass includes them in its depth and lighting. The headset test showed the editor's 3D scene working after switching from flight with XR already running. [Controller draw hook](../Sources/KSA.XR/Controllers/XrControllerScene.cs)
 
 ## Map mode
 

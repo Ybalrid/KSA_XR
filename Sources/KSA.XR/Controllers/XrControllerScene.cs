@@ -254,7 +254,7 @@ namespace KSA.XR.Controllers
 		internal void Draw(OpenXR xr, SuperMeshRenderSystem system, IViewport viewport)
 		{
 			if (!xr.CanRenderControllers || !ReferenceEquals(renderer, system) ||
-				!xr.TryGetStereoEye(viewport, out int eyeIndex, out var rotation)) return;
+				!xr.TryGetStereoEye(viewport, out int eyeIndex, out var rotation, includeEditor: true)) return;
 			var view = system.ViewForViewport(viewport);
 			var eye = xr.EyeViews[eyeIndex].pose;
 			foreach (var model in xr.ControllerModels)

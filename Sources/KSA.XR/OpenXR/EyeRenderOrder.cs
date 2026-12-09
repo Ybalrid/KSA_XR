@@ -53,6 +53,14 @@ namespace KSA.XR.Runtime
 				eyes |= 1 << eye;
 				return;
 			}
+			RecordView(program, commandBuffer, viewport, frameIndex);
+		}
+
+		internal static void RecordView(Program program, CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
+		{
+			using var region = Profiler.Gpu.IsActive && ModInit.openxr?.GetRecordingEyeIndex(viewport) is int eye && eye >= 0
+				? RenderProfileCapture.Tag(commandBuffer, eye == 0 ? RenderProfileCapture.LeftEye : RenderProfileCapture.RightEye)
+				: null;
 			renderViewport(program, commandBuffer, viewport, frameIndex);
 		}
 
@@ -61,7 +69,7 @@ namespace KSA.XR.Runtime
 			if (eyes == 0 || ModInit.openxr is not { } xr) return;
 			var ivaLighting = xr.ScenePrepass.IvaLighting;
 			ivaLighting.BeginRecording(commandBuffer, frameIndex, eyes);
-			try { xr.SunShadows.RecordDeferredViews(xr, program, commandBuffer, frameIndex, eyes, renderViewport); }
+			try { xr.SunShadows.RecordDeferredViews(xr, program, commandBuffer, frameIndex, eyes, RecordView); }
 			finally { ivaLighting.EndRecording(); }
 		}
 
@@ -103,7 +111,7 @@ namespace KSA.XR.Runtime
 			return codes;
 		}
 
-		private static void InsertBefore(List<CodeInstruction> codes, int index, CodeInstruction[] inserted)
+		internal static void InsertBefore(List<CodeInstruction> codes, int index, CodeInstruction[] inserted)
 		{
 			inserted[0].labels.AddRange(codes[index].labels);
 			inserted[0].blocks.AddRange(codes[index].blocks);

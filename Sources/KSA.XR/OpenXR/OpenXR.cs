@@ -1132,7 +1132,9 @@ namespace KSA.XR
 
 			var waitFrameInfo = new XrFrameWaitInfo();
 			waitFrameInfo.type = XrStructureType.XR_TYPE_FRAME_WAIT_INFO;
+			long waitStart = RenderProfileCapture.Timestamp();
 			var waitResult = CheckXRCall(xrWaitFrame(session, &waitFrameInfo, &frameState), sessionLossAllowedResults);
+			RenderProfileCapture.RecordXrWait(waitStart, frameState.predictedDisplayPeriod);
 
 			var frameBeginInfo = new XrFrameBeginInfo();
 			frameBeginInfo.type = XrStructureType.XR_TYPE_FRAME_BEGIN_INFO;

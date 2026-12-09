@@ -194,6 +194,14 @@ namespace KSA.XR
 					ImGui.Text("The mod needs to interop with Vulkan initialization.");
 					ImGui.Text("Please check the log for errors about your OpenXR, make sure it is running, and restart the game.");
 				}
+
+				ImGui.Separator();
+				if (RenderProfileCapture.IsCapturing)
+				{
+					if (ImGui.Button("Cancel render capture")) RenderProfileCapture.Cancel();
+				}
+				else if (ImGui.Button("Capture render timings")) RenderProfileCapture.Start(xr);
+				if (RenderProfileCapture.Status is { } status) ImGui.TextWrapped(status);
 			}
 			ImGui.End();
 		}
