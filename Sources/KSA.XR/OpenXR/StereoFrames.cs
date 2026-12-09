@@ -44,6 +44,7 @@ namespace KSA.XR
 		internal ParticlePass Particles { get; } = new();
 		internal SunShadowPass SunShadows { get; } = new();
 		internal OpaquePrepass ScenePrepass { get; } = new();
+		internal EditorPartsPane? EditorParts { get; set; }
 
 		private VkFormat ConfigureEyeTransfer(global::Core.Renderer renderer)
 		{
@@ -191,6 +192,7 @@ namespace KSA.XR
 				recordingRenderer = Program.GetRenderer();
 				if (OpaquePrepassPatches.Installed)
 					ScenePrepass.Prepare(recordingRenderer, xrViewports.GetViewport(0), xrViewports.GetViewport(1));
+				if (editor) EditorParts?.Prepare(recordingRenderer, xrViewports.GetViewport(0), xrViewports.GetViewport(1));
 				// UI has already been built. The renderer now sees both eyes
 				// through the same visibility gate as ordinary secondary views.
 				xrViewports.SetVisible(true);

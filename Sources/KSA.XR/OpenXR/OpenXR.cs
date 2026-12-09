@@ -1286,6 +1286,7 @@ namespace KSA.XR
 				Particles.Clear();
 				SunShadows.Clear();
 				ScenePrepass.Clear();
+				EditorParts?.Dispose();
 				//Cleanup all our Vulkan objects, if allocated
 				if (copyCommandBuffer.VkHandle != 0)
 				{
@@ -1306,6 +1307,7 @@ namespace KSA.XR
 				}
 			}
 
+			EditorParts = null;
 			ClearControllerModels();
 			if (session.Handle != 0)
 			{

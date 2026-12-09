@@ -172,6 +172,20 @@ Harmony installation and the headless checks passed on build 5949. The probes ch
 
 Tracked controller meshes enter the same eye buckets in the editor as in flight. They use the eye pose and camera anchor from the current stereo frame, and the editor prepass includes them in its depth and lighting. The headset test showed the editor's 3D scene working after switching from flight with XR already running. [Controller draw hook](../Sources/KSA.XR/Controllers/XrControllerScene.cs)
 
+### Parts browser as a 3D pane
+
+In build 5949, `VehicleEditor.PartWindow.OnDrawUi` builds the parts browser with BRUTAL's Dear ImGui bindings. It uses a parent window, child windows for the category and content areas, and image buttons backed by KSA's cached part thumbnails. The editor draws its styling through the same ImGui draw lists.
+
+`ImGuiPane` replays the parts window and its visible children from KSA's finalized `ImDrawData`, in their original draw order. After the desktop UI draw has processed the frame's textures, it uses the native Vulkan backend to paint the selected lists once into a 768×1536 sampled image. Its own pipeline matches that image's format. Separate upload buffers keep the replay from overwriting the desktop UI's recorded geometry. The window bounds and texture extent set the vertex and clip-rectangle mapping. [ImGui replay](../Sources/KSA.XR/Ui/ImGuiPane.cs)
+
+Both editor eyes sample that image on an unlit, depth-tested quad to the left of the editor camera's untracked center. The quad preserves the native window's aspect ratio and uses each eye's view, projection, viewport and scissor. The desktop mouse still drives the live catalog. Pane resources survive a session pause and are released after GPU idle on session teardown. [Editor pane](../Sources/KSA.XR/RenderPasses/EditorPartsPane.cs) · [Quad draw](../Sources/KSA.XR/Ui/TexturedPane.cs)
+
+Other windows can reuse the replay and quad draw. The window bounds also give a future controller ray hit a mapping from texture UVs to logical ImGui coordinates. Flight gauges that use custom draw callbacks need their render targets and callback state checked before replay. The generic replay skips windows with these callbacks.
+
+The build 5949 checks covered Harmony installation, editor stereo scheduling, and draw-list filtering and remapping with KSA's native ImGui library. The first headset run showed the pane briefly before `vkWaitForFences` reported device loss. KSA's unlit technique borrows the mesh buffers from `MeshReference`. The initial pane dropped that owning reference after setup, allowing its finalizer to destroy buffers still used by the GPU. `TexturedPane` now retains the owner and disposes it after GPU idle. A forced-GC probe reproduced the premature release and verified the corrected ownership and single disposal. The follow-up headset run could use the editor without losing the device. [Quad ownership](../Sources/KSA.XR/Ui/TexturedPane.cs)
+
+Quitting from that run exposed a separate cleanup fault. KSA registers `DestroyWindow` as a Cdecl `UnmanagedCallersOnly` callback. The pane now invokes it through an unmanaged function pointer while KSA's ImGui context and Vulkan device are still live. The native ImGui teardown probe passed. The headset retest quit from the editor without the previous exception, and the game log shows the pipeline cache was saved during shutdown. [ImGui cleanup](../Sources/KSA.XR/Ui/ImGuiPane.cs)
+
 ## Map mode
 
 The original stereo path anchored the headset to `BaseCamera` even when the desktop entered map mode. `XrViewports.PrepareCameras` now uses `GameViewport.GetCamera()` on the main viewport each frame. It selects `MapCamera` in `CameraMode.Map` and `BaseCamera` in the other modes. The flight viewport loop draws both eyes using their tracked transforms and XR projections around the active anchor. KSA's `SetCameraMode` also switches controllers and can clear held vehicle input, so the anchor is selected through the getter. [XR camera preparation](../Sources/KSA.XR/OpenXR/XrViewports.cs#L95)

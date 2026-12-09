@@ -57,6 +57,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `VolumetricTrailPass.cs` sends KSA's smoke trails and fireballs through the eye cloud passes with per-eye volume uploads and motion history. [Explosion volumes](docs/render-path-differences.md#explosion-volumes)
 - [Offscreen stereo rendering](docs/offscreen-stereo.md) records the frame sequence, shared slot and GPU resource costs, and test results.
 - `Sources/KSA.XR/DebugUI.cs`: starts/stops the XR session, controls render scale and symmetric FOV behavior, and displays diagnostic state.
+- `Sources/KSA.XR/Ui/` contains the reusable `ImGuiPane` replay and `TexturedPane` scene quad. `RenderPasses/EditorPartsPane.cs` connects these to KSA's parts browser. [Editor parts pane](docs/render-path-differences.md#parts-browser-as-a-3d-pane)
 - `KSA_XR.csproj`: authoritative `KSADir`, target framework, platform, game assembly references, and NuGet dependencies.
 - `.tmp_ilscan/`: ignored scratch tooling used to inspect current game assemblies. It may be stale and should be regenerated or adjusted after a KSA update.
 - `runtime_extensions.md`: one captured runtime extension list; useful as evidence, not as a universal runtime contract.

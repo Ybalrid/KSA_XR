@@ -60,6 +60,7 @@ namespace KSA.XR
 				("IVA ray-traced lighting", opaquePrepass && eyeOrder && glass && IvaRaytracingPatches.Install()),
 				("Eye render order", eyeOrder),
 				("Vehicle editor stereo", eyeOrder && VehicleEditorPassPatches.Install()),
+				("Editor parts pane", VehicleEditorPassPatches.Installed && EditorPartsPanePatches.Install()),
 				("Sun shadows", eyeOrder && SunShadowPassPatches.Install()),
 				("Raster particles", eyeOrder && ParticlePassPatches.Install())
 			];
