@@ -3,6 +3,7 @@ using StarMap.API;
 using KSA.XR.RenderPasses;
 using System.Reflection.Emit;
 using KSA.XR.Runtime;
+using KSA.XR.Ui;
 
 namespace KSA.XR
 {
@@ -61,6 +62,7 @@ namespace KSA.XR
 				("Eye render order", eyeOrder),
 				("Vehicle editor stereo", eyeOrder && VehicleEditorPassPatches.Install()),
 				("Editor parts pane", VehicleEditorPassPatches.Installed && EditorPartsPanePatches.Install()),
+				("Editor pane input", EditorPaneInputPatches.Install()),
 				("Sun shadows", eyeOrder && SunShadowPassPatches.Install()),
 				("Raster particles", eyeOrder && ParticlePassPatches.Install())
 			];

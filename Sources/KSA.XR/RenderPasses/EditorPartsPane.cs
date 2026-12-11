@@ -35,6 +35,8 @@ namespace KSA.XR.RenderPasses
 		private (VkFormat Color, VkFormat Depth, VkSampleCountFlags Samples) pipelineFormat;
 		private float2 paneSize;
 		private ulong? paintedFrame;
+		private ImGuiID paintedWindowId;
+		private ImGuiID paintedViewportId;
 		private bool failed;
 
 		internal void Capture(ImGuiWindowPtr current)
@@ -97,6 +99,8 @@ namespace KSA.XR.RenderPasses
 				!ReferenceEquals(leftTarget, pipelineTarget) || Format(leftTarget) != pipelineFormat || Format(rightTarget) != pipelineFormat) return;
 			if (!surface.Record(commandBuffer, current, out var bounds)) return;
 
+			paintedWindowId = current.ID;
+			paintedViewportId = current.ViewportId;
 			paneSize = new(Height * bounds.Size.X / bounds.Size.Y, Height);
 			// Aim and the panel are both in XR LOCAL. Solve once for the stereo pair.
 			for (int hand = 0; hand < pointerRays.Length; ++hand)
@@ -135,6 +139,26 @@ namespace KSA.XR.RenderPasses
 			// The desktop debug window draws before the next XR frame is prepared.
 			if (paintedFrame is not ulong frame || unchecked(Program.FrameNumber - frame) > 1) return null;
 			return pointerRays[(int)hand]?.Hit?.ImGuiPosition;
+		}
+
+		internal PaneMouseTarget? GetMouseTarget(OpenXR.HandIndex hand)
+		{
+			if (GetPointerHit(hand) is not { } position) return null;
+			var viewport = ImGui.FindViewportByID(paintedViewportId);
+			if (viewport.Ptr == null) return null;
+			var context = ImGui.GetCurrentContext();
+			var desktopViewport = context.MouseViewport;
+			// Native hit testing uses MouseViewport, which may be a detached desktop window.
+			context.MouseViewport = new ImGuiViewportPPtr((ImGuiViewportP*)viewport.Ptr);
+			try
+			{
+				ImGui.Internal.FindHoveredWindowEx(position, true, out var hovered, out _);
+				// A desktop window covering these pixels must not receive the XR click.
+				if (hovered.Ptr == null || hovered.RootWindow.ID != paintedWindowId || hovered.ViewportId != paintedViewportId)
+					return null;
+				return new PaneMouseTarget(position, paintedViewportId);
+			}
+			finally { context.MouseViewport = desktopViewport; }
 		}
 
 		internal void Draw(OpenXR xr, CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
