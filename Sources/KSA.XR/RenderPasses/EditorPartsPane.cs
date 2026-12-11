@@ -18,13 +18,22 @@ namespace KSA.XR.RenderPasses
 		// Metres in the editor anchor's OpenXR coordinate system.
 		private static readonly double3 Center = new(-0.56, 0.06, -1.25);
 		private const float Height = 0.95f;
+		private const float PointerRange = 3f;
+		private const float BeamWidth = 0.003f;
+		private const float ReticleSize = 0.01f;
+		private static readonly float4x4 BeamPlane = float4x4.CreateRotationX(-MathF.PI / 2);
+		private static readonly float4x4 BeamCrossPlane = BeamPlane * float4x4.CreateRotationZ(MathF.PI / 2);
+		internal readonly record struct PaneHit(double Distance, double3 Position, float2 ImGuiPosition);
+		private readonly record struct PointerRay(double3 Origin, doubleQuat Orientation, PaneHit? Hit);
+		private readonly PointerRay?[] pointerRays = new PointerRay?[2];
 		private ImGuiWindowPtr window;
 		private int windowFrame;
 		private ImGuiPane? surface;
 		private TexturedPane? quad;
+		private TexturedPane? pointerQuad;
 		private RenderTarget? pipelineTarget;
 		private (VkFormat Color, VkFormat Depth, VkSampleCountFlags Samples) pipelineFormat;
-		private ImGuiPane.Bounds bounds;
+		private float2 paneSize;
 		private ulong? paintedFrame;
 		private bool failed;
 
@@ -46,8 +55,7 @@ namespace KSA.XR.RenderPasses
 				if (quad != null)
 				{
 					renderer.Device.WaitIdle();
-					quad.Dispose();
-					quad = null;
+					DisposeQuads();
 				}
 				surface ??= new ImGuiPane(renderer, new int2(768, 1536));
 				quad = new TexturedPane(renderer, target, surface.Color);
@@ -58,42 +66,125 @@ namespace KSA.XR.RenderPasses
 			{
 				failed = true;
 				Logger.error($"XR parts pane setup failed. {error}");
+				return;
+			}
+
+			try
+			{
+				var white = TextureReference.EmptyWhite;
+				if (white == null || white.ImageView.VkHandle == 0)
+					throw new InvalidOperationException("KSA's white texture is unavailable.");
+				pointerQuad = new TexturedPane(renderer, target, white);
+			}
+			catch (Exception error) when (error is not VkResultError { Result: VkResult.ErrorDeviceLost })
+			{
+				Logger.error($"XR editor pointer setup failed. {error}");
 			}
 		}
 
 		private static (VkFormat Color, VkFormat Depth, VkSampleCountFlags Samples) Format(RenderTarget target) =>
 			(target.ColorImage!.Format, target.DepthImage!.Format, target.Samples);
 
-		internal void Record(CommandBuffer commandBuffer, IViewport left, IViewport right)
+		internal void Record(OpenXR xr, CommandBuffer commandBuffer, IViewport left, IViewport right)
 		{
 			paintedFrame = null;
+			Array.Clear(pointerRays);
 			var current = window;
 			window = default;
 			if (failed || surface == null || quad == null || current.Ptr == null || windowFrame != ImGui.GetFrameCount()) return;
 			if (left.OffscreenTarget is not { ColorImage: not null, DepthImage: not null } leftTarget ||
 				right.OffscreenTarget is not { ColorImage: not null, DepthImage: not null } rightTarget ||
 				!ReferenceEquals(leftTarget, pipelineTarget) || Format(leftTarget) != pipelineFormat || Format(rightTarget) != pipelineFormat) return;
-			if (surface.Record(commandBuffer, current, out bounds))
-				paintedFrame = Program.FrameNumber;
+			if (!surface.Record(commandBuffer, current, out var bounds)) return;
+
+			paneSize = new(Height * bounds.Size.X / bounds.Size.Y, Height);
+			// Aim and the panel are both in XR LOCAL. Solve once for the stereo pair.
+			for (int hand = 0; hand < pointerRays.Length; ++hand)
+			{
+				var pointer = xr.GetHandPointerState((OpenXR.HandIndex)hand);
+				if (!pointer.AimTracked) continue;
+				var p = pointer.AimPose.position;
+				var q = pointer.AimPose.orientation;
+				var origin = new double3(p.x, p.y, p.z);
+				var orientation = new doubleQuat(q.x, q.y, q.z, q.w);
+				var direction = orientation * new double3(0, 0, -1);
+				pointerRays[hand] = new(origin, orientation, IntersectPane(origin, direction, paneSize, bounds));
+			}
+			paintedFrame = Program.FrameNumber;
+		}
+
+		internal static PaneHit? IntersectPane(double3 origin, double3 direction, float2 size, ImGuiPane.Bounds bounds)
+		{
+			// The catalog faces +Z. OpenXR aim points along the pose's -Z axis.
+			if (!(direction.Z < -1e-6)) return null;
+			double distance = (Center.Z - origin.Z) / direction.Z;
+			if (!(distance > 0 && distance <= PointerRange)) return null;
+
+			var position = origin + direction * distance;
+			double u = 0.5 + (position.X - Center.X) / size.X;
+			double v = 0.5 - (position.Y - Center.Y) / size.Y;
+			// Include the edges when subtraction and division introduce roundoff.
+			const double edgeTolerance = 1e-8;
+			if (!(u >= -edgeTolerance && u <= 1 + edgeTolerance && v >= -edgeTolerance && v <= 1 + edgeTolerance)) return null;
+			var uv = new float2((float)Math.Clamp(u, 0, 1), (float)Math.Clamp(v, 0, 1));
+			return new PaneHit(distance, position, bounds.Origin + uv * bounds.Size);
+		}
+
+		internal float2? GetPointerHit(OpenXR.HandIndex hand)
+		{
+			// The desktop debug window draws before the next XR frame is prepared.
+			if (paintedFrame is not ulong frame || unchecked(Program.FrameNumber - frame) > 1) return null;
+			return pointerRays[(int)hand]?.Hit?.ImGuiPosition;
 		}
 
 		internal void Draw(OpenXR xr, CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
 		{
 			if (paintedFrame != Program.FrameNumber || !xr.TryGetStereoEye(viewport, out int eye, out var anchor, includeEditor: true)) return;
 			var p = xr.EyeViews[eye].pose.position;
-			// Store the pane in the untracked editor camera's space, using the same
-			// eye-relative ECL transform that keeps the controllers aligned in stereo.
-			var position = anchor * (Center - new double3(p.x, p.y, p.z));
-			var rotation = new floatQuat((float)anchor.X, (float)anchor.Y, (float)anchor.Z, (float)anchor.W);
-			var size = new float3(Height * bounds.Size.X / bounds.Size.Y, Height, 1);
-			var model = float4x4.CreateScale(size) * float4x4.CreateFromQuaternion(rotation) *
+			var eyeOrigin = new double3(p.x, p.y, p.z);
+			var panelModel = float4x4.CreateScale(new float3(paneSize.X, paneSize.Y, 1)) *
+				ToEye(Center, doubleQuat.Identity, eyeOrigin, anchor);
+			quad!.Draw(commandBuffer, viewport, frameIndex, panelModel);
+			if (pointerQuad == null) return;
+
+			foreach (var pointer in pointerRays)
+			{
+				if (pointer is not { } ray) continue;
+				float length = (float)(ray.Hit?.Distance ?? PointerRange);
+				var beamScale = float4x4.CreateScale(new float3(BeamWidth, length, 1));
+				var beamToEye = float4x4.CreateTranslation(0, 0, -length * 0.5f) * ToEye(ray.Origin, ray.Orientation, eyeOrigin, anchor);
+				pointerQuad.Draw(commandBuffer, viewport, frameIndex, beamScale * BeamPlane * beamToEye);
+				pointerQuad.Draw(commandBuffer, viewport, frameIndex, beamScale * BeamCrossPlane * beamToEye);
+				if (ray.Hit is { } hit)
+				{
+					// Offset the marker toward the front of the panel to avoid depth fighting.
+					var marker = float4x4.CreateScale(new float3(ReticleSize, ReticleSize, 1)) *
+						ToEye(hit.Position + new double3(0, 0, 0.001), doubleQuat.Identity, eyeOrigin, anchor);
+					pointerQuad.Draw(commandBuffer, viewport, frameIndex, marker);
+				}
+			}
+		}
+
+		private static float4x4 ToEye(double3 origin, doubleQuat orientation, double3 eye, doubleQuat anchor)
+		{
+			// Rebase from XR LOCAL into the same eye-relative ECL axes as the controller meshes.
+			var position = anchor * (origin - eye);
+			var rotation = anchor * orientation;
+			return float4x4.CreateFromQuaternion(new floatQuat((float)rotation.X, (float)rotation.Y, (float)rotation.Z, (float)rotation.W)) *
 				float4x4.CreateTranslation((float)position.X, (float)position.Y, (float)position.Z);
-			quad!.Draw(commandBuffer, viewport, frameIndex, model);
+		}
+
+		private void DisposeQuads()
+		{
+			pointerQuad?.Dispose();
+			pointerQuad = null;
+			quad?.Dispose();
+			quad = null;
 		}
 
 		public void Dispose()
 		{
-			quad?.Dispose();
+			DisposeQuads();
 			surface?.Dispose();
 		}
 	}

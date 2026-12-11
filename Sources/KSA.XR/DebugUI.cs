@@ -180,9 +180,15 @@ namespace KSA.XR
 						for (int i = 0; i < 2; ++i)
 						{
 							var pose = xr.MostRecentHandPoses[i];
-							ImGui.Text($"{(OpenXR.HandIndex)i} hand pose in LOCAL space:");
+							var hand = (OpenXR.HandIndex)i;
+							ImGui.Text($"{hand} grip pose in LOCAL space:");
 							ImGui.Text($"Pos{pose.position.ToString("f5")}");
 							ImGui.Text($"Rot{pose.orientation.ToString("f5")}");
+							var pointer = xr.GetHandPointerState(hand);
+							ImGui.Text(pointer.AimTracked ? $"Aim rot{pointer.AimPose.orientation.ToString("f5")}" : "Aim unavailable");
+							ImGui.Text(pointer.SelectActive ? (pointer.SelectDown ? "Select pressed" : "Select released") : "Select inactive");
+							if (Program.EditorFlag && pointer.AimTracked && xr.EditorParts?.GetPointerHit(hand) is { } hit)
+								ImGui.Text($"Parts pane hit {hit.X:F1}, {hit.Y:F1}");
 						}
 
 						ImGui.Checkbox("Force runtime FoV using cropped eye images", ref DisableSymetricFOV);

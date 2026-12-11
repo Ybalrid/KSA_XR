@@ -13,6 +13,7 @@ namespace KSA.XR
 		{
 			ResetRenderingStateTracking();
 			Array.Clear(handGripTracked);
+			ClearHandPointerStates();
 			HideControllerModels();
 		}
 
@@ -24,7 +25,11 @@ namespace KSA.XR
 			var previous = currentSessionState;
 			currentSessionState = change.state;
 			Logger.message($"XR Session {session.Handle} changed state to {change.state}");
-			if (change.state != XrSessionState.XR_SESSION_STATE_FOCUSED) HideControllerModels();
+			if (change.state != XrSessionState.XR_SESSION_STATE_FOCUSED)
+			{
+				ClearHandPointerStates();
+				HideControllerModels();
+			}
 
 			switch (change.state)
 			{

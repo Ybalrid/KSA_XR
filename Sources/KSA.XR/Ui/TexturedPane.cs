@@ -32,6 +32,9 @@ namespace KSA.XR.Ui
 		private readonly PaneTechnique technique;
 
 		internal TexturedPane(Renderer renderer, RenderTarget eyeTarget, RenderImage texture)
+			: this(renderer, eyeTarget, new PaneTexture(texture.ImageView)) { }
+
+		internal TexturedPane(Renderer renderer, RenderTarget eyeTarget, TextureReference texture)
 		{
 			using var geometry = new MeshAsset();
 			geometry.SetVerticesFromData<MeshAttribute, float3>(MeshAttribute.Position,
@@ -44,7 +47,7 @@ namespace KSA.XR.Ui
 			{
 				DevicePrimitives(meshReference) = [new SimpleVkMesh(renderer, geometry)];
 				technique = new(new RendererContext(renderer, eyeTarget, renderer.MaxFramesInFlight), meshReference,
-					new PaneTexture(texture.ImageView), [ModLibrary.Get<ShaderReference>("UnlitMeshVert"), ModLibrary.Get<ShaderReference>("UnlitMeshFrag")]);
+					texture, [ModLibrary.Get<ShaderReference>("UnlitMeshVert"), ModLibrary.Get<ShaderReference>("UnlitMeshFrag")]);
 			}
 			catch { meshReference.Dispose(); throw; }
 		}

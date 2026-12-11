@@ -157,6 +157,7 @@ namespace KSA.XR
 		internal void PrepareStereoFrame(double dt)
 		{
 			stereoPreparationVisited = true;
+			ClearHandPointerStates();
 			if (instance.Handle == 0) return;
 
 			try
@@ -199,6 +200,7 @@ namespace KSA.XR
 			}
 			catch (Exception error)
 			{
+				ClearHandPointerStates();
 				ClearEyeRecording();
 				ReportStereoError(error);
 			}
@@ -236,6 +238,7 @@ namespace KSA.XR
 			{
 				if (!stereoPreparationVisited && instance.Handle != 0)
 				{
+					ClearHandPointerStates();
 					// KSA may skip render preparation while loading or rebuilding.
 					// Keep session events and the running XR frame loop moving.
 					HandleAllPendingXREvents();
@@ -257,6 +260,7 @@ namespace KSA.XR
 
 		internal void AbortStereoFrame()
 		{
+			ClearHandPointerStates();
 			try { FinishStereoFrame(submitEyes: false); }
 			catch (Exception error) { ReportStereoError(error); }
 			finally
