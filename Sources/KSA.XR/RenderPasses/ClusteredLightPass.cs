@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Brutal.Numerics;
 using Brutal.VulkanApi;
 using HarmonyLib;
+using KSA.Rendering;
 using KSA.Rendering.Lighting;
 using KSA.Rendering.Lighting.Rendering.ShaderStructs;
 using KSA.Rendering.Lighting.ShaderStructs;
@@ -83,6 +84,10 @@ namespace KSA.XR.RenderPasses
 			try { lighting.UpdateRenderResources(viewport, frameIndex); }
 			finally { ClusteredLightPassPatches.EyePrepass = previous; }
 
+			// These descriptors use the depth-only layout in KSA's compute pipelines.
+			commandBuffer.PipelineBarrier2(prepass.DepthTextureForSampling,
+				new ImageBarrierInfo(VkImageLayout.DepthReadOnlyOptimal, VkAccessFlags2.ShaderReadBit, VkPipelineStageFlags2.ComputeShaderBit));
+			commandBuffer.PipelineBarrier2(prepass.NormalTextureForSampling, ImageBarrierInfo.Presets.SampledReadC);
 			lighting.DispatchComputePasses(commandBuffer, viewport, frameIndex);
 
 			// The secondary set has the same layout as the full lighting set. Switch
@@ -205,7 +210,7 @@ namespace KSA.XR.RenderPasses
 		private static void CaptureShadows(ClusteredLightSystem __instance, CommandBuffer __0, IViewport __1, int __2) =>
 			ModInit.openxr?.ScenePrepass.CaptureLocalShadows(__instance, __0, __1, __2);
 
-		private static VkExtent2D GetExtent(Renderer renderer) => EyePrepass?.Target.Extent ?? renderer.Extent;
+		private static VkExtent2D GetExtent(Renderer renderer) => EyePrepass?.Extent ?? renderer.Extent;
 		private static PrePassData GetOpaquePrepass(PrePassRenderer renderer) => EyePrepass ?? renderer.OpaquePrePassData;
 		private static bool EnableShadows() => EyePrepass == null && ClusteredLightSystem.EnableShadows;
 

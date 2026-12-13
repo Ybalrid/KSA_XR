@@ -7,25 +7,17 @@ using HarmonyLib;
 using KSA.Atmosphere.Rendering;
 using KSA.Rendering;
 using KSA.Rendering.Lighting;
+using Barriers = KSA.Rendering.ImageBarrierInfo.Presets;
 using Renderer = Core.Renderer;
 
 namespace KSA.XR.RenderPasses
 {
 	internal sealed class OpaquePrepass
 	{
-		internal static class Native
-		{
-			// Use the same normal, roughness and reverse-Z depth clears as KSA.
-			internal static readonly Action<CommandBuffer, PrePassData> BeginRendering =
-				(AccessTools.DeclaredMethod(typeof(PrePassRenderer), "BeginRendering", [typeof(CommandBuffer), typeof(PrePassData)])
-					?? throw new MissingMethodException(typeof(PrePassRenderer).FullName, "BeginRendering"))
-					.CreateDelegate<Action<CommandBuffer, PrePassData>>();
-		}
-
 		private Renderer? renderer;
 		private PrePassRenderer? owner;
-		private MultiRenderTarget? template;
-		private (PrePassData Left, PrePassData Right)? eyes;
+		private RenderingInfo? template;
+		private (EyeOpaquePrepassData Left, EyeOpaquePrepassData Right)? eyes;
 		private (AmbientOcclusionPass Left, AmbientOcclusionPass Right)? occlusion;
 		private (CloudShadowPass Left, CloudShadowPass Right)? cloudShadows;
 		private (ClusteredLightPass Left, ClusteredLightPass Right)? clusteredLighting;
@@ -62,28 +54,27 @@ namespace KSA.XR.RenderPasses
 			}
 
 			if (failed || left == null || right == null ||
-				Program.Instance.PrePassRenderer is not { OpaquePrePassData.Target: { } source } currentOwner ||
+				Program.Instance.PrePassRenderer is not { OpaquePrePassData: { RenderingInfo: { } info } source } currentOwner ||
+				left.OffscreenTarget?.ColorAttachment is not { } leftColor || right.OffscreenTarget?.ColorAttachment is not { } rightColor ||
 				PartModelRenderer.PrePassData.Pipeline.VkHandle == 0 || PartModelRenderer.PrePassData.PipelineDynamic.VkHandle == 0)
 				return;
 
 			var leftSize = left.Size;
 			var rightSize = right.Size;
-			var samples = source.Samples;
-			if (leftSize.X <= 0 || leftSize.Y <= 0 || rightSize.X <= 0 || rightSize.Y <= 0) return;
+			if (!MatchesColor(leftColor, leftSize, info) || !MatchesColor(rightColor, rightSize, info)) return;
 
 			if (eyes is not { } pair || !ReferenceEquals(renderer, currentRenderer) || !ReferenceEquals(owner, currentOwner) ||
-				!ReferenceEquals(template, source) ||
-				!Matches(pair.Left.Target, leftSize, samples) || !Matches(pair.Right.Target, rightSize, samples))
+				!ReferenceEquals(template, info) || !Matches(pair.Left, leftColor, leftSize) || !Matches(pair.Right, rightColor, rightSize))
 			{
 				try
 				{
 					ReleaseWhenIdle();
 					eyes = CreatePair(eye => eye == 0
-						? CreateTarget(currentRenderer, source, leftSize, "XR Left opaque prepass")
-						: CreateTarget(currentRenderer, source, rightSize, "XR Right opaque prepass"));
+						? CreateEye(leftColor, leftSize, "XR Left opaque prepass")
+						: CreateEye(rightColor, rightSize, "XR Right opaque prepass"));
 					renderer = currentRenderer;
 					owner = currentOwner;
-					template = source;
+					template = info;
 				}
 				catch (Exception error) when (error is not VkResultError { Result: VkResult.ErrorDeviceLost })
 				{
@@ -103,6 +94,9 @@ namespace KSA.XR.RenderPasses
 			}
 			if (clusteredLighting.HasValue || (!editor && (occlusion.HasValue || cloudShadows.HasValue || IvaLighting.NeedsDeferredEyes)))
 				preparedFrame = Program.FrameNumber;
+
+			EyeOpaquePrepassData CreateEye(RenderImage color, int2 size, string name) =>
+				EyePrepassTargets.Create(currentRenderer, new EyeOpaquePrepassData(name, color), source, size, name);
 		}
 
 		private void PrepareClusteredLighting(ClusteredLightSystem? source)
@@ -170,20 +164,6 @@ namespace KSA.XR.RenderPasses
 			}
 		}
 
-		internal static PrePassData CreateTarget(Renderer renderer, MultiRenderTarget source, int2 size, string name)
-		{
-			if (source.ColorImage is not [{ } normals, { } roughness] || source.DepthImage is not { } depth)
-				throw new InvalidOperationException("KSA's opaque prepass needs normal, roughness and depth images.");
-
-			// PrePassData.Build would allocate at the window extent. Only the
-			// formats and sample count come from KSA's desktop pipeline target.
-			return new PrePassData(name)
-			{
-				Target = new MultiRenderTarget(renderer, name, new VkExtent2D(size.X, size.Y), [normals.Format, roughness.Format],
-					depth.Format, 1, source.Samples, inPreserveMultisampleAttachments: true)
-			};
-		}
-
 		private static (T Left, T Right) CreatePair<T>(Func<int, T> create) where T : IDisposable
 		{
 			var left = create(0);
@@ -203,10 +183,14 @@ namespace KSA.XR.RenderPasses
 			finally { released.Right.Dispose(); }
 		}
 
-		private static bool Matches(MultiRenderTarget target, int2 size, VkSampleCountFlags samples)
+		private static bool MatchesColor(RenderImage color, int2 size, RenderingInfo info) =>
+			size.X > 0 && size.Y > 0 && color.Width == size.X && color.Height == size.Y &&
+			info.ColorFormats.Length == 4 && color.Format == info.ColorFormats[0] && color.Samples == info.SampleCount;
+
+		private static bool Matches(EyeOpaquePrepassData target, RenderImage color, int2 size)
 		{
 			var extent = target.Extent;
-			return extent.Width == size.X && extent.Height == size.Y && target.Samples == samples;
+			return ReferenceEquals(target.SceneColor, color) && extent.Width == size.X && extent.Height == size.Y;
 		}
 
 		internal void Record(OpenXR xr, CommandBuffer commandBuffer, IViewport viewport, int frameIndex)
@@ -219,7 +203,8 @@ namespace KSA.XR.RenderPasses
 
 			var data = eye == 0 ? pair.Left : pair.Right;
 			var size = viewport.Size;
-			if (!ReferenceEquals(template, owner!.OpaquePrePassData.Target) || !Matches(data.Target, size, template!.Samples) ||
+			if (viewport.OffscreenTarget.ColorAttachment is not { } color || !Matches(data, color, size) ||
+				!ReferenceEquals(template, owner!.OpaquePrePassData.RenderingInfo) || !MatchesColor(color, size, template!) ||
 				(Program.CompositeViewportSizeOverride is { } viewportOverride && viewportOverride != size)) return;
 
 			var lighting = clusteredLighting is { } clusters ? eye == 0 ? clusters.Left : clusters.Right : null;
@@ -235,9 +220,19 @@ namespace KSA.XR.RenderPasses
 			ref var camera = ref GlobalShaderBindings.CameraData(viewport.ShaderSlot);
 			using (RenderProfileCapture.Tag(commandBuffer, RenderProfileCapture.OpaquePrepass))
 			{
-				Native.BeginRendering(commandBuffer, data);
-				try { DrawOpaqueGeometry(commandBuffer, viewport, frameIndex, camera, iva?.Parts); }
-				finally { data.Target.EndRendering(commandBuffer); }
+				EyePrepassTargets.Native.BeginRendering(commandBuffer, data);
+				try
+				{
+					Program.SetViewport(commandBuffer);
+					DrawOpaqueGeometry(commandBuffer, viewport, frameIndex, camera, iva?.Parts);
+				}
+				finally { commandBuffer.EndRendering(); }
+				var barriers = new BarrierBatch(stackalloc VkImageMemoryBarrier2[3]);
+				barriers.Add(data.NormalTextureForSampling, Barriers.SampledReadVfc);
+				barriers.Add(data.DepthTextureForSampling, Barriers.DepthSampledReadVfc);
+				// Order the prepass clear before the secondary viewport clears the same color attachment.
+				barriers.Add(color, Barriers.ColorAttachmentReadWrite, inForceBarrier: true);
+				barriers.SubmitAndFlush(commandBuffer);
 			}
 			if (skyShadows is { } clouds)
 				using (RenderProfileCapture.Tag(commandBuffer, RenderProfileCapture.CloudShadows))
@@ -381,7 +376,7 @@ namespace KSA.XR.RenderPasses
 			var harmony = new Harmony("KSA_XR.opaquePrepass");
 			try
 			{
-				RuntimeHelpers.RunClassConstructor(typeof(OpaquePrepass.Native).TypeHandle);
+				RuntimeHelpers.RunClassConstructor(typeof(EyePrepassTargets.Native).TypeHandle);
 				var render = AccessTools.DeclaredMethod(typeof(Program), "RenderViewport", [typeof(CommandBuffer), typeof(IViewport), typeof(int)])
 					?? throw new MissingMethodException(typeof(Program).FullName, "RenderViewport");
 				harmony.Patch(render, transpiler: Hook(nameof(InsertPrepass)));

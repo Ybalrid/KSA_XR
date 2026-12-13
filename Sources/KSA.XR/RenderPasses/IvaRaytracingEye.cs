@@ -38,6 +38,8 @@ namespace KSA.XR.RenderPasses
 
 		// Native raygen.rgen selects its output with these mode bits.
 		private const uint DirectLight = 1, IndirectLight = 2, GlassReflection = 4, OpaqueReflection = 8;
+		private static readonly ImageBarrierInfo RayColorRead = new(VkImageLayout.ShaderReadOnlyOptimal,
+			VkAccessFlags2.ShaderReadBit, VkPipelineStageFlags2.RayTracingShaderBitKHR);
 		private static readonly ImageBarrierInfo RayDepthRead = new(VkImageLayout.DepthStencilReadOnlyOptimal,
 			VkAccessFlags2.ShaderReadBit, VkPipelineStageFlags2.RayTracingShaderBitKHR);
 
@@ -62,7 +64,7 @@ namespace KSA.XR.RenderPasses
 		private readonly ByteSize vertexStride;
 
 		internal IvaRaytracingEye(Program program, Renderer renderer, RaytracingRenderer source, IViewport viewport,
-			PrePassData opaque, MultiRenderTarget translucentTemplate, Downscales scales, string name)
+			PrePassData opaque, TranslucentPrePassData translucentTemplate, Downscales scales, string name)
 		{
 			Viewport = viewport;
 			Opaque = opaque;
@@ -78,7 +80,8 @@ namespace KSA.XR.RenderPasses
 			var info = NativeFields.CreateInfo(source.RaytracePipeline);
 			try
 			{
-				Translucent = OpaquePrepass.CreateTarget(renderer, translucentTemplate, size, name + " glass prepass");
+				string glassPrepass = name + " glass prepass";
+				Translucent = EyePrepassTargets.Create(renderer, new TranslucentPrePassData(glassPrepass), translucentTemplate, size, glassPrepass);
 				direct = CreateImage("direct light", source.OpaqueDirectLightingImage, scales.Direct);
 				indirect = CreateImage("indirect light", source.OpaqueIndirectLightingImage, scales.Indirect);
 				opaqueReflection = CreateImage("opaque reflections", source.OpaqueReflectionImage, scales.OpaqueReflection);
@@ -90,10 +93,10 @@ namespace KSA.XR.RenderPasses
 				{
 					MaxSets = 4 + denoisers.Length,
 					PoolSizes = [
-						PoolSize(VkDescriptorType.StorageImage, 9 + 3 * denoisers.Length),
+						PoolSize(VkDescriptorType.StorageImage, 5 + 2 * denoisers.Length),
 						PoolSize(VkDescriptorType.StorageBuffer, 1 + info.VertexBuffers.Length + info.IndexBuffers.Length),
 						PoolSize(VkDescriptorType.UniformBufferDynamic, 3),
-						PoolSize(VkDescriptorType.CombinedImageSampler, 9 + denoisers.Length),
+						PoolSize(VkDescriptorType.CombinedImageSampler, 13 + 2 * denoisers.Length),
 						PoolSize(VkDescriptorType.AccelerationStructureKHR, 1)]
 				}, null);
 
@@ -130,7 +133,7 @@ namespace KSA.XR.RenderPasses
 						?? throw new InvalidOperationException("KSA's IVA denoiser has no descriptor layout."));
 					WriteImages(device, set, [
 						Storage(0, denoiseScratch.ImageView), Storage(1, indirect.ImageView),
-						Storage(3, opaque.NormalTextureForSampling.ImageView),
+						Sampled(3, opaque.NormalTextureForSampling.ImageView, source.Sampler),
 						Sampled(4, opaque.DepthTextureForSampling.ImageView, source.Sampler, VkImageLayout.DepthStencilReadOnlyOptimal)]);
 					denoiseSets[i] = set;
 				}
@@ -150,12 +153,12 @@ namespace KSA.XR.RenderPasses
 			ReferenceEquals(Viewport, viewport) && size == viewport.Size && ReferenceEquals(colorTarget, viewport.OffscreenTarget) &&
 			ReferenceEquals(Opaque, opaque) && ReferenceEquals(InstanceData, instanceData) && InstanceBuffer.VkHandle == instanceBuffer.VkHandle;
 
-		internal bool CanRecord(RenderTarget desktop, MultiRenderTarget opaqueTemplate, MultiRenderTarget translucentTemplate) =>
+		internal bool CanRecord(RenderTarget desktop, RenderingInfo opaqueTemplate, RenderingInfo translucentTemplate) =>
 			size == Viewport.Size && ReferenceEquals(colorTarget, Viewport.OffscreenTarget) &&
 			Viewport.RendersInterior() && Viewport.HasAny(ViewportOptionFlags.RenderPartModels) && Viewport.GetCamera().FramebufferSize == size &&
 			MatchesAttachment(colorTarget.ColorAttachment, desktop.ColorAttachment) &&
 			MatchesAttachment(colorTarget.DepthAttachment, desktop.DepthAttachment) &&
-			Opaque.Target.Samples == opaqueTemplate.Samples && Translucent.Target.Samples == translucentTemplate.Samples;
+			Opaque.RenderingInfo.Equals(opaqueTemplate) && Translucent.RenderingInfo.Equals(translucentTemplate);
 
 		private bool MatchesAttachment(RenderImage? eye, RenderImage? desktop) =>
 			eye != null && desktop != null && eye.Format == desktop.Format && eye.Samples == desktop.Samples &&
@@ -208,8 +211,8 @@ namespace KSA.XR.RenderPasses
 
 		private static void TransitionPrepass(CommandBuffer commandBuffer, PrePassData prepass)
 		{
-			commandBuffer.PipelineBarrier2(prepass.NormalTextureForSampling, Barriers.StorageRayTracingRead);
-			commandBuffer.PipelineBarrier2(prepass.RoughnessTextureForSampling, Barriers.StorageRayTracingRead);
+			commandBuffer.PipelineBarrier2(prepass.NormalTextureForSampling, RayColorRead);
+			commandBuffer.PipelineBarrier2(prepass.RoughnessTextureForSampling, RayColorRead);
 			commandBuffer.PipelineBarrier2(prepass.DepthTextureForSampling, RayDepthRead);
 		}
 
@@ -225,7 +228,7 @@ namespace KSA.XR.RenderPasses
 
 		private void FilterIndirect(CommandBuffer commandBuffer)
 		{
-			commandBuffer.PipelineBarrier2(Opaque.NormalTextureForSampling, Barriers.StorageReadC);
+			commandBuffer.PipelineBarrier2(Opaque.NormalTextureForSampling, Barriers.SampledReadC);
 			commandBuffer.PipelineBarrier2(Opaque.DepthTextureForSampling, Barriers.DepthSampledReadC);
 			for (int i = 0; i < denoisers.Length; ++i)
 			{

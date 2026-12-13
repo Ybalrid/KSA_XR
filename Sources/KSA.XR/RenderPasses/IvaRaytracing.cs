@@ -33,7 +33,7 @@ namespace KSA.XR.RenderPasses
 		private IvaRaytracingEye.Downscales scales;
 		private Renderer? renderer;
 		private RaytracingRenderer? source;
-		private MultiRenderTarget? translucentTemplate;
+		private RenderingInfo? translucentTemplate;
 		private ulong? preparedFrame;
 		private Scene? scene;
 		private Scene? recording;
@@ -48,7 +48,7 @@ namespace KSA.XR.RenderPasses
 			PrePassData leftPrepass, PrePassData rightPrepass, PrePassRenderer prepass)
 		{
 			if (currentSource?.RaytraceTlasSystem is not { } tlas || failed ||
-				prepass.TranslucentPrePassData.Target is not { } currentTranslucent ||
+				prepass.TranslucentPrePassData is not { RenderingInfo: { } translucentInfo } currentTranslucent ||
 				PartModel.InstancesRayTrace.Count == 0) return;
 
 			var buffer = tlas.GetInstanceBuffer();
@@ -57,7 +57,7 @@ namespace KSA.XR.RenderPasses
 			try
 			{
 				if (eyes is not { } pair || !ReferenceEquals(renderer, currentRenderer) || !ReferenceEquals(source, currentSource) ||
-					!ReferenceEquals(translucentTemplate, currentTranslucent) || scales != currentScales ||
+					!ReferenceEquals(translucentTemplate, translucentInfo) || scales != currentScales ||
 					!pair.Left.Parts.ModelTablesMatch || !pair.Right.Parts.ModelTablesMatch ||
 					!pair.Left.Matches(left, leftPrepass, tlas.InstanceDataBuffer, buffer) ||
 					!pair.Right.Matches(right, rightPrepass, tlas.InstanceDataBuffer, buffer))
@@ -79,7 +79,7 @@ namespace KSA.XR.RenderPasses
 					}
 					renderer = currentRenderer;
 					source = currentSource;
-					translucentTemplate = currentTranslucent;
+					translucentTemplate = translucentInfo;
 					scales = currentScales;
 				}
 				preparedFrame = Program.FrameNumber;
@@ -141,9 +141,9 @@ namespace KSA.XR.RenderPasses
 
 			var prepass = Program.Instance.PrePassRenderer;
 			var target = Program.OffscreenTarget;
-			if (!ReferenceEquals(translucentTemplate, prepass.TranslucentPrePassData.Target) ||
-				!pair.Left.CanRecord(target, prepass.OpaquePrePassData.Target, translucentTemplate!) ||
-				!pair.Right.CanRecord(target, prepass.OpaquePrePassData.Target, translucentTemplate!) ||
+			if (!ReferenceEquals(translucentTemplate, prepass.TranslucentPrePassData.RenderingInfo) ||
+				!pair.Left.CanRecord(target, prepass.OpaquePrePassData.RenderingInfo, translucentTemplate!) ||
+				!pair.Right.CanRecord(target, prepass.OpaquePrePassData.RenderingInfo, translucentTemplate!) ||
 				!PrepareView(pair.Left.Viewport, 0) || !PrepareView(pair.Right.Viewport, 1)) return;
 			recording = sample;
 
@@ -170,13 +170,14 @@ namespace KSA.XR.RenderPasses
 
 		internal void TraceEye(IvaRaytracingEye eye, int index, CommandBuffer commandBuffer, int frameIndex)
 		{
-			OpaquePrepass.Native.BeginRendering(commandBuffer, eye.Translucent);
+			EyePrepassTargets.Native.BeginRendering(commandBuffer, eye.Translucent);
 			try
 			{
+				Program.SetViewport(commandBuffer);
 				Program.Instance.SuperMeshRenderSystem?.RenderTranslucentPrePass(eye.Viewport, commandBuffer);
 				eye.Parts.DrawGlassPrepass(commandBuffer, eye.Viewport, frameIndex);
 			}
-			finally { eye.Translucent.Target.EndRendering(commandBuffer); }
+			finally { commandBuffer.EndRendering(); }
 
 			eye.Record(commandBuffer, views[index], lights, recording!.Value.LightCount);
 			tracedEyes |= 1 << index;

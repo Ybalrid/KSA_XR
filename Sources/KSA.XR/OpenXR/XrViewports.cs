@@ -38,6 +38,10 @@ namespace KSA.XR.Runtime
 					viewport.SetVisible(false);
 					if (viewport.Size != sizes[eye] && !viewport.RequestResize(sizes[eye]))
 						throw new InvalidOperationException($"KSA refused to resize XR eye {(OpenXR.EyeIndex)eye} to {sizes[eye]}.");
+					// KSA fits game viewports to the desktop on rebuild. Lock out new
+					// size requests after queuing ours. KSA applies the queued size
+					// and restores resize permission when the lease is released.
+					viewport.SetResizeAllowed(false);
 
 					Logger.message($"Reserved XR {(OpenXR.EyeIndex)eye} viewport {viewport.Id}, shader slot {viewport.ShaderSlot}, requested {sizes[eye]}.");
 				}

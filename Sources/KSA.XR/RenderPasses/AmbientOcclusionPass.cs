@@ -212,8 +212,8 @@ namespace KSA.XR.RenderPasses
 			return true;
 		}
 
-		private static VkDescriptorSet GetForCurrentViewport() =>
-			TryGetEyeSampling(Program.RenderedViewport, out var set) ? set : NativeAo.GetDescriptorSet();
+		private static VkDescriptorSet GetForCurrentViewport(bool sampleAo) =>
+			sampleAo && TryGetEyeSampling(Program.RenderedViewport, out var set) ? set : NativeAo.GetDescriptorSet(sampleAo);
 
 		private static VkDescriptorSet GetForViewport(IViewport viewport) =>
 			TryGetEyeSampling(viewport, out var set) ? set : NativeAo.GetDescriptorSet(viewport);
@@ -221,7 +221,7 @@ namespace KSA.XR.RenderPasses
 		private static IEnumerable<CodeInstruction> UseEyeSampling(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod)
 		{
 			var codes = instructions.ToList();
-			var current = Target(typeof(NativeAo), nameof(NativeAo.GetDescriptorSet), []);
+			var current = Target(typeof(NativeAo), nameof(NativeAo.GetDescriptorSet), [typeof(bool)]);
 			var withViewport = Target(typeof(NativeAo), nameof(NativeAo.GetDescriptorSet), [typeof(IViewport)]);
 			var call = codes.SingleOrDefault(code => code.Calls(current) || code.Calls(withViewport))
 				?? throw new InvalidOperationException($"Expected an AO sampling binding in {__originalMethod.DeclaringType?.Name}.{__originalMethod.Name}.");
