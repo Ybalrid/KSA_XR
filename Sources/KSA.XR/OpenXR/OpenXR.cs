@@ -95,9 +95,10 @@ namespace KSA.XR
 		/// The game's version is effectively the [Git Revision Increment]. However
 		/// it is nice to also have the time of release. The "Local Build Increment"
 		/// seems to be effectively random as it depend on which RW build machine the
-		/// build was from.
+		/// build was from. We do not use it to represent the version of the game for 
+		/// the OpenXR runtime.
 		///
-		/// This function pack these numbers into 32 bit in the folling layout (MSB to LSB)
+		/// This function packs these numbers into 32 bits in the folling layout (MSB to LSB)
 		///
 		/// YYYYYYYYMMMMRRRRRRRRRRRRRRRRRRRR
 		///
@@ -115,9 +116,9 @@ namespace KSA.XR
 		/// 1,048,575.</exception>
 		static uint PackVersion(int year, int month, int revisionIncrement)
 		{
-			year -= 2000;
+			year -= 2000; //We offset the year by 2000, which is reasonable as the first pre-alpha of KSA was publically available in 2025 only.
 			ArgumentOutOfRangeException.ThrowIfGreaterThan(year, 0xFF); //2000 to 2255
-			ArgumentOutOfRangeException.ThrowIfGreaterThan(month, 0xF); // 0..15
+			ArgumentOutOfRangeException.ThrowIfGreaterThan(month, 0xF); // 0..15, of course in pracice it's >=1 and <= 12
 			ArgumentOutOfRangeException.ThrowIfGreaterThan(revisionIncrement, 0xFFFFF); // 0..1048575
 
 			return ((uint)year << 24) | ((uint)month << 20) | (uint)revisionIncrement;

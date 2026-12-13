@@ -1,4 +1,3 @@
-using Brutal.Logging;
 using Brutal.Numerics;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
@@ -319,7 +318,7 @@ namespace KSA.XR
 		private void LogStereoStartup(string phase)
 		{
 			if (!loggedFirstStereoFrame)
-				DefaultCategory.Log.Info($"[KSA_XR] KSA frame {recordingGameFrame}: {phase}.");
+				Logger.message($"KSA frame {recordingGameFrame}: {phase}.");
 		}
 
 		private bool HaveCurrentEyeImages()
@@ -339,7 +338,7 @@ namespace KSA.XR
 		private void ReportStereoError(Exception error)
 		{
 			if (lastStereoError != error.Message)
-				DefaultCategory.Log.Error($"[KSA_XR] XR frame: {error}");
+				Logger.error($"XR frame: {error}");
 			lastStereoError = error.Message;
 		}
 
