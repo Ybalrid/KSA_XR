@@ -11,10 +11,21 @@ using Renderer = Core.Renderer;
 
 namespace KSA.XR.Ui
 {
-	/// <summary>Renders a native ImGui window and its children to a sampled image.</summary>
+	/// <summary>Renders an ImGui window, its children and its open popups to a sampled image.</summary>
 	internal sealed unsafe class ImGuiPane : IDisposable
 	{
-		internal readonly record struct Bounds(float2 Origin, float2 Size);
+		internal readonly record struct Bounds(float2 Origin, float2 Size)
+		{
+			internal float2 Center => Origin + Size * 0.5f;
+
+			internal Bounds Include(Bounds other)
+			{
+				var min = new float2(MathF.Min(Origin.X, other.Origin.X), MathF.Min(Origin.Y, other.Origin.Y));
+				var max = new float2(MathF.Max(Origin.X + Size.X, other.Origin.X + other.Size.X),
+					MathF.Max(Origin.Y + Size.Y, other.Origin.Y + other.Size.Y));
+				return new(min, max - min);
+			}
+		}
 
 		internal static class Native
 		{
@@ -44,6 +55,7 @@ namespace KSA.XR.Ui
 		private readonly ImGuiBackendVulkanImpl backend;
 		private readonly RenderTarget target;
 		private readonly HashSet<nint> windowLists = [];
+		private readonly HashSet<nint> recordedLists = [];
 		private ImVector<ImDrawListPtr> selectedLists;
 		private VkPipeline pipeline;
 		private nint rendererData;
@@ -65,15 +77,18 @@ namespace KSA.XR.Ui
 			catch { Dispose(); throw; }
 		}
 
-		internal bool Record(CommandBuffer commandBuffer, ImGuiWindowPtr window, out Bounds bounds)
+		internal bool Record(CommandBuffer commandBuffer, ImGuiWindowPtr window, out Bounds windowBounds, out Bounds bounds)
 		{
-			bounds = default;
+			windowBounds = bounds = default;
+			recordedLists.Clear();
 			if (window.Ptr == null) return false;
-			var source = ImGui.GetDrawData();
+			var viewport = ImGui.FindViewportByID(window.ViewportId);
+			if (viewport.Ptr == null) return false;
+			var source = viewport.DrawData;
 			if (source.Ptr == null || !source.Valid) return false;
-			bounds = new(window.Pos, window.Size);
-			if (bounds.Size.X <= 0 || bounds.Size.Y <= 0) return false;
-			if (!CollectDrawData(source, window, bounds, target.Extent, out var panelData)) return false;
+			windowBounds = new(window.Pos, window.Size);
+			if (windowBounds.Size.X <= 0 || windowBounds.Size.Y <= 0) return false;
+			if (!CollectDrawData(source, window, windowBounds, target.Extent, out var panelData, out bounds)) return false;
 
 			// KSA has already recorded the desktop UI and processed its texture updates.
 			// Give this replay its own upload buffers and keep the original lists intact.
@@ -86,11 +101,25 @@ namespace KSA.XR.Ui
 			return true;
 		}
 
-		private bool CollectDrawData(ImDrawDataPtr source, ImGuiWindowPtr window, Bounds bounds, VkExtent2D extent, out ImDrawData data)
+		internal bool OwnsDrawList(ImGuiWindowPtr window) => window.Ptr != null && recordedLists.Contains((nint)window.DrawList.Ptr);
+
+		private bool CollectDrawData(ImDrawDataPtr source, ImGuiWindowPtr window, Bounds windowBounds, VkExtent2D extent,
+			out ImDrawData data, out Bounds bounds)
 		{
 			data = default;
+			bounds = windowBounds;
 			windowLists.Clear();
 			CollectWindowLists(window);
+			foreach (var open in ImGui.GetCurrentContext().OpenPopupStack)
+			{
+				var popup = open.Window;
+				if (popup.Ptr == null || popup.Hidden || popup.LastFrameActive != ImGui.GetFrameCount() ||
+					popup.ViewportId != window.ViewportId || (popup.Flags & ImGuiWindowFlags.Modal) != 0 ||
+					!IsOwnedPopup(window, popup)) continue;
+				CollectWindowLists(popup);
+				bounds = bounds.Include(new(popup.Pos, popup.Size));
+			}
+
 			selectedLists.Count = 0;
 			foreach (var list in source.CmdLists)
 			{
@@ -103,6 +132,7 @@ namespace KSA.XR.Ui
 				data.TotalIdxCount += list.IdxBuffer.Count;
 			}
 			if (data.TotalVtxCount == 0) return false;
+			foreach (var list in selectedLists) recordedLists.Add((nint)list.Ptr);
 
 			data.Valid = true;
 			data.CmdListsCount = selectedLists.Count;
@@ -111,6 +141,13 @@ namespace KSA.XR.Ui
 			data.DisplaySize = bounds.Size;
 			data.FramebufferScale = new float2(extent.Width / bounds.Size.X, extent.Height / bounds.Size.Y);
 			return true;
+		}
+
+		private static bool IsOwnedPopup(ImGuiWindowPtr root, ImGuiWindowPtr popup)
+		{
+			for (var parent = popup.ParentWindowInBeginStack; parent.Ptr != null; parent = parent.ParentWindowInBeginStack)
+				if (parent.Ptr == root.Ptr) return true;
+			return false;
 		}
 
 		private void CollectWindowLists(ImGuiWindowPtr window)

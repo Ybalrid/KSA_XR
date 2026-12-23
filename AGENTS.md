@@ -26,6 +26,7 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
 - `Sources/KSA.XR/OpenXR/` contains the XR runtime integration and stereo frame handling. The `OpenXR` partial declarations share the `KSA.XR` namespace. The viewport, FOV, and Vulkan helpers use `KSA.XR.Runtime`.
   - `OpenXR.cs` manages the instance, runtime events, session and swapchain allocation, and view location.
   - `SessionLifecycle.cs` handles READY and STOPPING, stereo-frame reset on pause and resume, and the session state exposed to the debug UI.
+  - `HandActions.cs` registers shared grip and aim and the editor action set, and synchronizes the active sets.
   - `StereoFrames.cs` prepares and completes stereo frames, tracks eye outputs, and copies them into the OpenXR swapchain images.
   - `EyeRenderOrder.cs` schedules leased eye draws after the desktop when they need fresh shadow data, updated particle buffers, or the IVA ray scene.
   - `XrViewports.cs` manages secondary viewport leases, eye camera setup, and Harmony frame hooks.
@@ -57,7 +58,8 @@ The offscreen stereo path uses two KSA secondary viewports to record the eyes du
   - `VolumetricTrailPass.cs` sends KSA's smoke trails and fireballs through the eye cloud passes with per-eye volume uploads and motion history. [Explosion volumes](docs/render-path-differences.md#explosion-volumes)
 - [Offscreen stereo rendering](docs/offscreen-stereo.md) records the frame sequence, shared slot and GPU resource costs, and test results.
 - `Sources/KSA.XR/DebugUI.cs`: starts/stops the XR session, controls render scale and symmetric FOV behavior, and displays diagnostic state.
-- `Sources/KSA.XR/Ui/` contains the reusable `ImGuiPane` replay and `TexturedPane` scene quad. `RenderPasses/EditorPartsPane.cs` connects these to KSA's parts browser. [Editor parts pane](docs/render-path-differences.md#parts-browser-as-a-3d-pane)
+- `Sources/KSA.XR/Ui/` contains the reusable `ImGuiPane` replay, `TexturedPane` scene quad, and ImGui pointer injection. `RenderPasses/EditorPanePatches.cs` captures the native editor windows.
+- `Sources/KSA.XR/Editor/` handles pane placement and controller interaction with KSA's native editor. [Editor panes and input](docs/render-path-differences.md#editor-panes)
 - `KSA_XR.csproj`: authoritative `KSADir`, target framework, platform, game assembly references, and NuGet dependencies.
 - `.tmp_ilscan/`: ignored scratch tooling used to inspect current game assemblies. It may be stale and should be regenerated or adjusted after a KSA update.
 - `runtime_extensions.md`: one captured runtime extension list; useful as evidence, not as a universal runtime contract.
@@ -173,6 +175,12 @@ Removing a headset may legitimately cause `XR_SESSION_STATE_STOPPING`: OpenXR pe
 - When the runtime reports mutable FOV, the same symmetric FOV is normally submitted in the OpenXR projection layer. For fixed-FOV runtimes, the existing eye blit crops the symmetric render to each eye's native FOV and submits that native FOV. Crop coordinates are computed in tangent space by `XrFovMapping`.
 - `DisableSymetricFOV` is a debug option that forces the native-FOV crop path even on mutable-FOV runtimes. Rendering always remains symmetric; image copying and layer metadata use the same policy latched with `xrLocateViews` for both eyes.
 - Changes to camera update order can produce stale matrices during render recording. Verify stereo alignment in the headset.
+
+## Editor input and action sets
+
+- Register new mode-specific sets before the session attaches actions. Include all modes' bindings in one suggestion per interaction profile. Use the same `xrSyncActions` call for tracking and the current mode. Require a released trigger before rearming after tracking or focus loss.
+- Process editor controls once on the game thread using the last completed XR input sample. Transform the aim ray with the untracked editor camera before handing it to KSA. A native trigger release commits the current snap preview. For cancellation, restore KSA's free pose and clear its preview before ending the grab.
+- Keep ImGui pointer events in the native `PrepareImGui` hook. The captured trigger stays with one hand and one target. Replay owned popup draw lists and keep the base window's physical pixel scale while the popup is open.
 
 ## Controller model loading
 

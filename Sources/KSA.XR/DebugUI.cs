@@ -184,11 +184,18 @@ namespace KSA.XR
 							ImGui.Text($"{hand} grip pose in LOCAL space:");
 							ImGui.Text($"Pos{pose.position.ToString("f5")}");
 							ImGui.Text($"Rot{pose.orientation.ToString("f5")}");
-							var pointer = xr.GetHandPointerState(hand);
-							ImGui.Text(pointer.AimTracked ? $"Aim rot{pointer.AimPose.orientation.ToString("f5")}" : "Aim unavailable");
-							ImGui.Text(pointer.SelectActive ? (pointer.SelectDown ? "Select pressed" : "Select released") : "Select inactive");
-							if (Program.EditorFlag && pointer.AimTracked && xr.EditorParts?.GetPointerHit(hand) is { } hit)
-								ImGui.Text($"Parts pane hit {hit.X:F1}, {hit.Y:F1}");
+							var aim = xr.GetHandAim(hand);
+							ImGui.Text(aim.Tracked ? $"Aim rot{aim.Pose.orientation.ToString("f5")}" : "Aim unavailable");
+							if (Program.EditorFlag)
+							{
+								var editor = xr.GetEditorHandInput(hand);
+								ImGui.Text(editor.SelectActive ? (editor.SelectDown ? "Select pressed" : "Select released") : "Select inactive");
+								ImGui.Text(editor.DepthActive ? $"Grab distance input {editor.Depth:F2}" : "Grab distance input inactive");
+								if (aim.Tracked && xr.EditorInput.GetPartDistance(hand) is double distance)
+									ImGui.Text(xr.EditorInput.Parts.HoldingHand == hand ? $"Part held at {distance:F2} m" : $"Part hit at {distance:F2} m");
+								else if (aim.Tracked && xr.EditorPanes?.GetPointerHit(xr, hand) is { } hit)
+									ImGui.Text($"Editor pane hit {hit.X:F1}, {hit.Y:F1}");
+							}
 						}
 
 						ImGui.Checkbox("Force runtime FoV using cropped eye images", ref DisableSymetricFOV);

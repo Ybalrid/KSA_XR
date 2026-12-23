@@ -3,6 +3,7 @@ using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Evergine.Bindings.OpenXR;
 using KSA.Rendering;
+using KSA.XR.Editor;
 using KSA.XR.RenderPasses;
 using KSA.XR.Runtime;
 using RenderCore;
@@ -43,7 +44,8 @@ namespace KSA.XR
 		internal ParticlePass Particles { get; } = new();
 		internal SunShadowPass SunShadows { get; } = new();
 		internal OpaquePrepass ScenePrepass { get; } = new();
-		internal EditorPartsPane? EditorParts { get; set; }
+		internal EditorPanes? EditorPanes { get; set; }
+		internal EditorInteraction EditorInput { get; } = new();
 
 		private VkFormat ConfigureEyeTransfer(global::Core.Renderer renderer)
 		{
@@ -156,7 +158,7 @@ namespace KSA.XR
 		internal void PrepareStereoFrame(double dt)
 		{
 			stereoPreparationVisited = true;
-			ClearHandPointerStates();
+			ClearInputSamples();
 			if (instance.Handle == 0) return;
 
 			try
@@ -192,14 +194,15 @@ namespace KSA.XR
 				recordingRenderer = Program.GetRenderer();
 				if (OpaquePrepassPatches.Installed)
 					ScenePrepass.Prepare(recordingRenderer, xrViewports.GetViewport(0), xrViewports.GetViewport(1));
-				if (editor) EditorParts?.Prepare(recordingRenderer, xrViewports.GetViewport(0), xrViewports.GetViewport(1));
+				if (editor && EditorPanePatches.Installed)
+					(EditorPanes ??= new()).Prepare(recordingRenderer, xrViewports.GetViewport(0), xrViewports.GetViewport(1));
 				// UI has already been built. The renderer now sees both eyes
 				// through the same visibility gate as ordinary secondary views.
 				xrViewports.SetVisible(true);
 			}
 			catch (Exception error)
 			{
-				ClearHandPointerStates();
+				ClearInputSamples();
 				ClearEyeRecording();
 				ReportStereoError(error);
 			}
@@ -237,7 +240,7 @@ namespace KSA.XR
 			{
 				if (!stereoPreparationVisited && instance.Handle != 0)
 				{
-					ClearHandPointerStates();
+					ClearInputSamples();
 					// KSA may skip render preparation while loading or rebuilding.
 					// Keep session events and the running XR frame loop moving.
 					HandleAllPendingXREvents();
@@ -259,7 +262,7 @@ namespace KSA.XR
 
 		internal void AbortStereoFrame()
 		{
-			ClearHandPointerStates();
+			ClearInputSamples();
 			try { FinishStereoFrame(submitEyes: false); }
 			catch (Exception error) { ReportStereoError(error); }
 			finally

@@ -9,71 +9,42 @@ using KSA.XR.Runtime;
 namespace KSA.XR.Ui
 {
 	internal readonly record struct PaneMouseTarget(float2 Position, ImGuiID Viewport);
-	internal readonly record struct PaneMouseSample(PaneMouseTarget? Target, bool SelectActive, bool SelectDown);
-
 	internal sealed class PaneMouseInput
 	{
-		private OpenXR.HandIndex? pressedHand;
-		private bool leftReleased, rightReleased;
 		internal bool HasVirtualMouse { get; private set; }
-		internal bool HasVirtualPress => pressedHand.HasValue;
-		internal void ResetArming() => leftReleased = rightReleased = false;
+		internal bool HasVirtualPress { get; private set; }
 
-		// Track the trigger even away from the pane so moving a held trigger onto it
-		// cannot start a second press.
-		internal bool Queue(ImGuiIOPtr io, PaneMouseSample left, PaneMouseSample right, float2 desktop, bool desktopBusy)
-		{
-			bool pressLeft = leftReleased && left.SelectActive && left.SelectDown && left.Target.HasValue;
-			bool pressRight = rightReleased && right.SelectActive && right.SelectDown && right.Target.HasValue;
-			leftReleased = left.SelectActive && !left.SelectDown;
-			rightReleased = right.SelectActive && !right.SelectDown;
-
-			if (pressedHand is { } held)
-			{
-				var sample = held == OpenXR.HandIndex.Left ? left : right;
-				if (desktopBusy || !sample.SelectActive || sample.Target is not { } target)
-					return ReturnToDesktop(io, desktop);
-
-				QueueMouse(io, target, sample.SelectDown ? null : false);
-				if (!sample.SelectDown) pressedHand = null;
-				return true;
-			}
-
-			// Prefer a new press over hover. With two hover hits, use the right hand.
-			var hover = pressLeft ? left.Target : right.Target ?? left.Target;
-			if (desktopBusy || hover is not { } next) return ReturnToDesktop(io, desktop);
-
-			bool press = pressLeft || pressRight;
-			QueueMouse(io, next, press ? true : null);
-			HasVirtualMouse = true;
-			if (press) pressedHand = pressLeft ? OpenXR.HandIndex.Left : OpenXR.HandIndex.Right;
-			return true;
-		}
-
-		private static void QueueMouse(ImGuiIOPtr io, PaneMouseTarget target, bool? buttonDown)
+		internal bool Queue(ImGuiIOPtr io, PaneMouseTarget target, bool? buttonDown)
 		{
 			var source = ImGui.GetCurrentContext().InputEventsNextMouseSource;
 			io.AddMouseSourceEvent(ImGuiMouseSource.Pen);
 			io.AddMousePosEvent(target.Position.X, target.Position.Y);
 			if ((io.BackendFlags & ImGuiBackendFlags.HasMouseHoveredViewport) != 0)
 				io.AddMouseViewportEvent(target.Viewport);
-			if (buttonDown is { } down) io.AddMouseButtonEvent(0, down);
+			if (buttonDown is { } down)
+			{
+				io.AddMouseButtonEvent(0, down);
+				HasVirtualPress = down;
+			}
 			io.AddMouseSourceEvent(source);
+			HasVirtualMouse = true;
+			return true;
 		}
 
-		private bool ReturnToDesktop(ImGuiIOPtr io, float2 desktop)
+		internal bool ReturnToDesktop(ImGuiIOPtr io, float2 desktop)
 		{
 			if (!HasVirtualMouse) return false;
-			if (pressedHand.HasValue)
+			if (HasVirtualPress)
 			{
 				// This is a cancellation. A release must not activate the last widget.
 				var context = ImGui.GetCurrentContext();
 				if (context.ActiveIdSource == ImGuiInputSource.Mouse) ImGui.Internal.ClearActiveID();
+				if (context.DragDropActive) ImGui.Internal.ClearDragDrop();
 				var source = context.InputEventsNextMouseSource;
 				io.AddMouseSourceEvent(ImGuiMouseSource.Pen);
 				io.AddMouseButtonEvent(0, false);
 				io.AddMouseSourceEvent(source);
-				pressedHand = null;
+				HasVirtualPress = false;
 			}
 			// GLFW may have already queued a button without a motion event. Seed its
 			// position before ImGui consumes that button, even with input trickling.
@@ -86,7 +57,6 @@ namespace KSA.XR.Ui
 
 	internal static class EditorPaneInputPatches
 	{
-		private static readonly PaneMouseInput mouse = new();
 		private static float2? previousDesktopPosition;
 		private static float2? desktopPositionOverride;
 
@@ -123,26 +93,31 @@ namespace KSA.XR.Ui
 			var cursor = codes[cursorIndex];
 			cursor.opcode = OpCodes.Call;
 			cursor.operand = AccessTools.DeclaredMethod(typeof(EditorPaneInputPatches), nameof(SetDesktopCursor));
-			EyeRenderOrderPatches.InsertBefore(codes, index, [CodeInstruction.Call(typeof(EditorPaneInputPatches), nameof(QueueInput))]);
+			EyeRenderOrderPatches.InsertBefore(codes, index,
+				[new(OpCodes.Ldarg_1), CodeInstruction.Call(typeof(EditorPaneInputPatches), nameof(QueueInput))]);
 			return codes;
 		}
 
-		private static void QueueInput()
+		private static void QueueInput(double dt)
 		{
 			desktopPositionOverride = null;
 			var xr = ModInit.openxr;
-			bool eligible = xr is { IsSessionRunning: true, SessionState: XrSessionState.XR_SESSION_STATE_FOCUSED } &&
-				Program.EditorFlag && Program.DrawUI && VehicleEditor.ShowPartWindow && !Program.IsModalOpen();
-			if (!eligible && !mouse.HasVirtualMouse)
+			if (xr == null) return;
+			var input = xr.EditorInput;
+			bool eligible = xr.IsSessionRunning && xr.SessionState == XrSessionState.XR_SESSION_STATE_FOCUSED && Program.EditorFlag;
+			if (!eligible && !input.Mouse.HasVirtualMouse)
 			{
 				previousDesktopPosition = null;
-				// A trigger held while reopening the catalog must not click.
-				mouse.ResetArming();
+				input.Reset();
 				return;
 			}
 
 			var io = ImGui.GetIO();
-			if (!io.AppAcceptingEvents) return;
+			if (!io.AppAcceptingEvents)
+			{
+				input.Reset();
+				return;
+			}
 			var window = Program.GetWindow();
 			var cursor = window.CursorPos;
 			var desktop = new float2((float)cursor.X, (float)cursor.Y);
@@ -152,28 +127,19 @@ namespace KSA.XR.Ui
 				desktop += new float2(origin.X, origin.Y);
 			}
 
-			bool desktopBusy = Program.HasMouseInputLatch || (!mouse.HasVirtualPress && ImGui.IsAnyMouseDown()) ||
+			bool desktopBusy = Program.HasMouseInputLatch ||
+				(!input.Mouse.HasVirtualPress && io.MouseSource != ImGuiMouseSource.Pen && ImGui.IsAnyMouseDown()) ||
 				(previousDesktopPosition is { } previous && desktop != previous);
-			foreach (var input in ImGui.GetCurrentContext().InputEventsQueue)
+			foreach (var queued in ImGui.GetCurrentContext().InputEventsQueue)
 			{
-				if ((input.Type == ImGuiInputEventType.MouseButton && input.MouseButton.MouseSource != ImGuiMouseSource.Pen) ||
-					input.Type == ImGuiInputEventType.MouseWheel)
+				if ((queued.Type == ImGuiInputEventType.MouseButton && queued.MouseButton.MouseSource != ImGuiMouseSource.Pen) ||
+					queued.Type == ImGuiInputEventType.MouseWheel)
 					desktopBusy = true;
 			}
 			previousDesktopPosition = desktop;
 
-			// XR poses and catalog hits are recorded after GUI construction, so use the
-			// latest completed sample here, before native widgets process input.
-			var left = eligible ? ReadPointer(xr!, OpenXR.HandIndex.Left) : default;
-			var right = eligible ? ReadPointer(xr!, OpenXR.HandIndex.Right) : default;
-			if (mouse.Queue(io, left, right, desktop, desktopBusy)) desktopPositionOverride = desktop;
-		}
-
-		private static PaneMouseSample ReadPointer(OpenXR xr, OpenXR.HandIndex hand)
-		{
-			var state = xr.GetHandPointerState(hand);
-			var target = state.AimTracked ? xr.EditorParts?.GetMouseTarget(hand) : null;
-			return new PaneMouseSample(target, state.SelectActive, state.SelectDown);
+			// The latest pose sample drives the native editor and ImGui once per frame.
+			if (input.Queue(xr, io, desktop, desktopBusy, dt)) desktopPositionOverride = desktop;
 		}
 
 		private static void SetDesktopCursor(float2 position) => Cursor.SetDesktopPosition(desktopPositionOverride ?? position);

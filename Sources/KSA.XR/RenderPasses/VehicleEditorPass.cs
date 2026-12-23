@@ -113,7 +113,7 @@ namespace KSA.XR.RenderPasses
 			var previous = EyeRenderOrderPatches.NativeFields.RenderedViewport();
 			try
 			{
-				xr.EditorParts?.Record(xr, commandBuffer, left, right);
+				xr.EditorPanes?.Record(xr, commandBuffer, left, right);
 				RecordEye(program, commandBuffer, left);
 				RecordEye(program, commandBuffer, right);
 			}

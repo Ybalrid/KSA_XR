@@ -4,6 +4,7 @@ using KSA.XR.RenderPasses;
 using System.Reflection.Emit;
 using KSA.XR.Runtime;
 using KSA.XR.Ui;
+using KSA.XR.Editor;
 
 namespace KSA.XR
 {
@@ -61,8 +62,9 @@ namespace KSA.XR
 				("IVA ray-traced lighting", opaquePrepass && eyeOrder && glass && IvaRaytracingPatches.Install()),
 				("Eye render order", eyeOrder),
 				("Vehicle editor stereo", eyeOrder && VehicleEditorPassPatches.Install()),
-				("Editor parts pane", VehicleEditorPassPatches.Installed && EditorPartsPanePatches.Install()),
+				("Editor panes", VehicleEditorPassPatches.Installed && EditorPanePatches.Install()),
 				("Editor pane input", EditorPaneInputPatches.Install()),
+				("Editor part interaction", VehicleEditorPassPatches.Installed && EditorPartPatches.Install()),
 				("Sun shadows", eyeOrder && SunShadowPassPatches.Install()),
 				("Raster particles", eyeOrder && ParticlePassPatches.Install())
 			];

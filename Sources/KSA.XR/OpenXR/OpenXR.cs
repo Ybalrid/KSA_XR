@@ -388,24 +388,6 @@ namespace KSA.XR
 		long xrDisplayTime = 0;
 		XrCompositionLayerProjectionView[] layerProjectionViews = new XrCompositionLayerProjectionView[2];
 
-		XrPath[] handPaths = new XrPath[2];
-		XrAction handPoseAction;
-		XrAction handAimAction;
-		XrAction uiSelectAction;
-		XrActionSet actionSet;
-
-		XrSpace[] handActionSpaces = new XrSpace[2];
-		private readonly XrSpace[] handAimActionSpaces = new XrSpace[2];
-		XrPosef[] handGripPose = new XrPosef[2];
-		bool[] handGripTracked = new bool[2];
-
-		public XrPosef[] MostRecentHandPoses => handGripPose;
-
-		internal readonly record struct HandPointerState(XrPosef AimPose, bool AimTracked, bool SelectActive, bool SelectDown);
-		private readonly HandPointerState[] handPointerStates = new HandPointerState[2];
-		internal HandPointerState GetHandPointerState(HandIndex hand) => handPointerStates[(int)hand];
-		private void ClearHandPointerStates() => Array.Clear(handPointerStates);
-
 		#endregion
 
 		#region OpenXR Debug Infrastructure
@@ -534,125 +516,6 @@ namespace KSA.XR
 		}
 
 		/// <summary>
-		/// Attaches the action set and creates separate grip and aim spaces for each hand.
-		/// </summary>
-		private unsafe void AttachActions()
-		{
-			var sessionActionSetAttachInfo = new XrSessionActionSetsAttachInfo();
-			sessionActionSetAttachInfo.type = XrStructureType.XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO;
-			var actionSets = stackalloc XrActionSet[1];
-			actionSets[0] = actionSet;
-			sessionActionSetAttachInfo.countActionSets = 1;
-			sessionActionSetAttachInfo.actionSets = actionSets;
-			CheckXRCall(xrAttachSessionActionSets(session, &sessionActionSetAttachInfo));
-
-			for (int i = 0; i < handPaths.Length; ++i)
-			{
-				handActionSpaces[i] = CreateHandActionSpace(handPoseAction, handPaths[i]);
-				handAimActionSpaces[i] = CreateHandActionSpace(handAimAction, handPaths[i]);
-			}
-		}
-
-		private unsafe XrSpace CreateHandActionSpace(XrAction action, XrPath hand)
-		{
-			var info = new XrActionSpaceCreateInfo
-			{
-				type = XrStructureType.XR_TYPE_ACTION_SPACE_CREATE_INFO, action = action, subactionPath = hand
-			};
-			info.poseInActionSpace.orientation.w = 1;
-			XrSpace space;
-			CheckXRCall(xrCreateActionSpace(session, &info, &space));
-			return space;
-		}
-
-		HashSet<XrResult> allowedSyncAtionReturnCodes = new HashSet<XrResult>
-		{
-			XrResult.XR_SESSION_NOT_FOCUSED
-		};
-
-		/// <summary>
-		/// Synchronizes the active action set with the OpenXR session.
-		/// </summary>
-		/// <remarks>Logs a warning if the session is not focused.</remarks>
-		/// <returns>true if synchronization succeeds; otherwise, false.</returns>
-		private unsafe bool SyncActions()
-		{
-			var activeActionSet = new XrActiveActionSet();
-			activeActionSet.actionSet = actionSet;
-
-			var actionsSyncInfo = new XrActionsSyncInfo();
-			actionsSyncInfo.type = XrStructureType.XR_TYPE_ACTIONS_SYNC_INFO;
-			actionsSyncInfo.activeActionSets = &activeActionSet;
-			actionsSyncInfo.countActiveActionSets = 1;
-			var result = CheckXRCall(xrSyncActions(session, &actionsSyncInfo), allowedSyncAtionReturnCodes);
-			if (result == XrResult.XR_SESSION_NOT_FOCUSED)
-				Logger.warning("Attempting to sync action on unfocused session.");
-			return result == XrResult.XR_SUCCESS;
-		}
-
-		/// <summary>
-		/// Creates grip, aim and select actions with Simple Controller bindings for both hands.
-		/// </summary>
-		private unsafe void SetupActions()
-		{
-			const string left = "/user/hand/left";
-			const string right = "/user/hand/right";
-			handPaths[0] = xrPath(left);
-			handPaths[1] = xrPath(right);
-
-			var actionSet = new XrActionSet();
-			var actionSetCreateInfo = new XrActionSetCreateInfo();
-			actionSetCreateInfo.type = XrStructureType.XR_TYPE_ACTION_SET_CREATE_INFO;
-			WriteStringToBuffer("hands", actionSetCreateInfo.actionSetName);
-			WriteStringToBuffer("Hands", actionSetCreateInfo.localizedActionSetName);
-			CheckXRCall(xrCreateActionSet(instance, &actionSetCreateInfo, &actionSet));
-			this.actionSet = actionSet;
-
-			handPoseAction = CreateHandAction("hand_pose", "Hand pose", XrActionType.XR_ACTION_TYPE_POSE_INPUT);
-			handAimAction = CreateHandAction("hand_aim", "Hand aim", XrActionType.XR_ACTION_TYPE_POSE_INPUT);
-			uiSelectAction = CreateHandAction("ui_select", "UI select", XrActionType.XR_ACTION_TYPE_BOOLEAN_INPUT);
-
-			// The runtime or the user's bindings choose the physical control for select/click.
-			Span<XrActionSuggestedBinding> bindings = stackalloc XrActionSuggestedBinding[]
-			{
-				new() { action = handPoseAction, binding = xrPath(left + "/input/grip/pose") },
-				new() { action = handPoseAction, binding = xrPath(right + "/input/grip/pose") },
-				new() { action = handAimAction, binding = xrPath(left + "/input/aim/pose") },
-				new() { action = handAimAction, binding = xrPath(right + "/input/aim/pose") },
-				new() { action = uiSelectAction, binding = xrPath(left + "/input/select/click") },
-				new() { action = uiSelectAction, binding = xrPath(right + "/input/select/click") }
-			};
-			var suggested = new XrInteractionProfileSuggestedBinding
-			{
-				type = XrStructureType.XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING,
-				interactionProfile = xrPath("/interaction_profiles/khr/simple_controller"),
-				countSuggestedBindings = (uint)bindings.Length
-			};
-			fixed (XrActionSuggestedBinding* bindingPtr = bindings)
-			{
-				suggested.suggestedBindings = bindingPtr;
-				CheckXRCall(xrSuggestInteractionProfileBindings(instance, &suggested));
-			}
-		}
-
-		private unsafe XrAction CreateHandAction(string name, string localizedName, XrActionType type)
-		{
-			XrAction action;
-			var actionCreateInfo = new XrActionCreateInfo();
-			actionCreateInfo.type = XrStructureType.XR_TYPE_ACTION_CREATE_INFO;
-			WriteStringToBuffer(name, actionCreateInfo.actionName);
-			WriteStringToBuffer(localizedName, actionCreateInfo.localizedActionName);
-			actionCreateInfo.countSubactionPaths = (uint)handPaths.Length;
-			actionCreateInfo.actionType = type;
-			fixed (XrPath* handPathsPtr = handPaths)
-			{
-				actionCreateInfo.subactionPaths = handPathsPtr;
-				CheckXRCall(xrCreateAction(actionSet, &actionCreateInfo, &action));
-			}
-			return action;
-		}
-
-		/// <summary>
 		/// Selects the controller model backend and initializes features based on the enabled optional extensions.
 		/// </summary>
 		private void CheckOptionalExtensionsEnablement()
@@ -700,7 +563,11 @@ namespace KSA.XR
 							break;
 
 						case XrStructureType.XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
-							RequestControllerModelRefresh();
+							if (session.Handle != 0 && ((XrEventDataInteractionProfileChanged*)&eventBuffer)->session == session)
+							{
+								LogHandInteractionProfiles();
+								RequestControllerModelRefresh();
+							}
 							break;
 
 						default:
@@ -1214,51 +1081,6 @@ namespace KSA.XR
 		}
 
 		/// <summary>
-		/// Samples grip, aim and select once for the current display time.
-		/// </summary>
-		/// <param name="displayTime">The display time used to locate controller poses.</param>
-		private unsafe void LocateActionSpaces(long displayTime)
-		{
-			Array.Clear(handGripTracked);
-			HideControllerModels();
-			if (currentSessionState != XrSessionState.XR_SESSION_STATE_FOCUSED || !SyncActions()) return;
-
-			for (int i = 0; i < handPaths.Length; ++i)
-			{
-				handGripTracked[i] = TryLocateHandPose(handPoseAction, handActionSpaces[i], handPaths[i], displayTime, out handGripPose[i]);
-				bool aimTracked = TryLocateHandPose(handAimAction, handAimActionSpaces[i], handPaths[i], displayTime, out var aimPose);
-				var getInfo = new XrActionStateGetInfo
-				{
-					type = XrStructureType.XR_TYPE_ACTION_STATE_GET_INFO, action = uiSelectAction, subactionPath = handPaths[i]
-				};
-				var select = new XrActionStateBoolean { type = XrStructureType.XR_TYPE_ACTION_STATE_BOOLEAN };
-				CheckXRCall(xrGetActionStateBoolean(session, &getInfo, &select));
-				handPointerStates[i] = new(aimPose, aimTracked, select.isActive, select.isActive && select.currentState);
-			}
-
-			// Grip poses can drive bundled fallbacks even without model extensions.
-			UpdateControllerModels(displayTime);
-		}
-
-		private unsafe bool TryLocateHandPose(XrAction action, XrSpace space, XrPath hand, long displayTime, out XrPosef pose)
-		{
-			pose = default;
-			var getInfo = new XrActionStateGetInfo
-			{
-				type = XrStructureType.XR_TYPE_ACTION_STATE_GET_INFO, action = action, subactionPath = hand
-			};
-			var state = new XrActionStatePose { type = XrStructureType.XR_TYPE_ACTION_STATE_POSE };
-			CheckXRCall(xrGetActionStatePose(session, &getInfo, &state));
-			if (!state.isActive) return false;
-
-			var location = new XrSpaceLocation { type = XrStructureType.XR_TYPE_SPACE_LOCATION };
-			CheckXRCall(xrLocateSpace(space, applicationLocalSpace, displayTime, &location));
-			if (!IsControllerPoseTracked(location.locationFlags)) return false;
-			pose = location.pose;
-			return true;
-		}
-
-		/// <summary>
 		/// Locates the eye views for the specified display time.
 		/// </summary>
 		/// <remarks>Latches symmetric or native eye field of view settings for the current frame.</remarks>
@@ -1326,7 +1148,7 @@ namespace KSA.XR
 				Particles.Clear();
 				SunShadows.Clear();
 				ScenePrepass.Clear();
-				EditorParts?.Dispose();
+				EditorPanes?.Dispose();
 				//Cleanup all our Vulkan objects, if allocated
 				if (copyCommandBuffer.VkHandle != 0)
 				{
@@ -1347,7 +1169,7 @@ namespace KSA.XR
 				}
 			}
 
-			EditorParts = null;
+			EditorPanes = null;
 			ClearControllerModels();
 			if (session.Handle != 0)
 			{
