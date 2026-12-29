@@ -12,6 +12,7 @@ if (args is not [var modOutput, var gameAssemblies])
 }
 
 var summary = new List<string> { "### Harmony patch compatibility", "" };
+var failedPatches = new List<string>();
 try
 {
 	var modDirectory = Path.GetFullPath(modOutput);
@@ -39,7 +40,10 @@ try
 	var optionalPatches = ((string Name, bool Installed)[])install.Invoke(null, null)!;
 	Report("Core patches installed");
 	foreach (var (name, installed) in optionalPatches)
+	{
 		Report(installed ? $"{name} patches installed" : $"{name} patches failed to install");
+		if (!installed) failedPatches.Add(name);
+	}
 	return 0;
 }
 catch (Exception error)
@@ -52,6 +56,9 @@ finally
 {
 	if (Environment.GetEnvironmentVariable("GITHUB_STEP_SUMMARY") is { Length: > 0 } path)
 		File.AppendAllLines(path, summary);
+
+	if (failedPatches.Count > 0 && Environment.GetEnvironmentVariable("GITHUB_OUTPUT") is { Length: > 0 } output)
+		File.AppendAllLines(output, [$"failed_patches={string.Join(", ", failedPatches)}"]);
 }
 
 void Report(string message)

@@ -12,6 +12,10 @@ The [rolling prerelease](https://github.com/Ybalrid/KSA_XR/releases/tag/main-pre
 
 Before packaging, the workflow loads the Release mod DLL alongside the same KSA assemblies used to compile it and runs the mod's patch installer. Required patch failures stop the build before publishing. The Actions summary reports each optional renderer patch group, and its installation errors appear in the run log. The check stops after patch installation. Live rendering and headset behavior require an in-game test.
 
+When compilation or a Harmony check fails against a verified KSA build, the workflow opens **Main branch not compatible with KSA build X at commit SHA** and assigns it to the repository owner. The title uses the full mod commit SHA. A matching issue for the same build and commit counts even if it is closed. Before creating an issue, the workflow checks that the tested commit is still the head of `main`. The issue includes the KSA version, both commits, the failed patch groups when available, and a link to the Actions run. It uses the built-in Actions token with `issues: write` on the reporting job. [GitHub assignment notifications](https://docs.github.com/en/subscriptions-and-notifications/concepts/about-notifications#default-subscriptions)
+
+If only optional patch groups fail, the workflow records the issue before publishing the untested preview. Package restoration, assembly verification, and publishing errors are tracked in the Actions run.
+
 To run it locally after a Release x64 build, pass the mod output and the KSA assembly directory used for that build.
 
 ```powershell

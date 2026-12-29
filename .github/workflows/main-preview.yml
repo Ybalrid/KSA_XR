@@ -32,6 +32,11 @@ jobs:
       assemblies_commit: ${{ steps.version.outputs.assemblies_commit }}
       archive: ${{ steps.version.outputs.archive }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      compatibility_failure: >-
+        ${{ steps.compile.outcome == 'failure' && 'compile' ||
+        steps.harmony.outcome == 'failure' && 'harmony' ||
+        steps.harmony.outputs.failed_patches != '' && 'optional' || '' }}
+      failed_patches: ${{ steps.harmony.outputs.failed_patches }}
     steps:
       - name: Check out the mod
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,15 +124,25 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Build Release x64
+      - name: Restore packages
         if: steps.preview.outputs.current == 'false'
         working-directory: mod
         run: |
           $assemblies = Join-Path $env:GITHUB_WORKSPACE 'ksa-assemblies'
-          dotnet build KSA_XR.csproj -c Release -p:Platform=x64 "-p:KSADir=$assemblies/"
+          dotnet restore KSA_XR.csproj -p:Configuration=Release -p:Platform=x64 "-p:KSADir=$assemblies/"
+          exit $LASTEXITCODE
+
+      - name: Build Release x64
+        id: compile
+        if: steps.preview.outputs.current == 'false'
+        working-directory: mod
+        run: |
+          $assemblies = Join-Path $env:GITHUB_WORKSPACE 'ksa-assemblies'
+          dotnet build KSA_XR.csproj -c Release -p:Platform=x64 "-p:KSADir=$assemblies/" --no-restore
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check Harmony patch compatibility
+        id: harmony
         if: steps.preview.outputs.current == 'false'
         working-directory: mod
         run: |
@@ -188,9 +203,68 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  publish:
+  report_compatibility:
     needs: build
-    if: needs.build.outputs.artifact_id != ''
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.build.outputs.ksa_build != '' && needs.build.outputs.compatibility_failure != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Report the incompatible KSA build and main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KSA_BUILD: ${{ needs.build.outputs.ksa_build }}
+          KSA_VERSION: ${{ needs.build.outputs.ksa_version }}
+          ASSEMBLIES_COMMIT: ${{ needs.build.outputs.assemblies_commit }}
+          COMPATIBILITY_FAILURE: ${{ needs.build.outputs.compatibility_failure }}
+          FAILED_PATCHES: ${{ needs.build.outputs.failed_patches }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $title = "Main branch not compatible with KSA build $env:KSA_BUILD at commit $env:GITHUB_SHA"
+          $filter = '.[] | select(.pull_request == null and .title == "{0}") | .html_url' -f $title
+          $existing = gh api "repos/$repo/issues?state=all&per_page=100" --paginate --jq $filter
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($existing) {
+            Write-Host "Compatibility issue already exists. $existing"
+            return
+          }
+
+          $details = switch ($env:COMPATIBILITY_FAILURE) {
+            'compile' { 'The Windows x64 Release build failed. See the compiler errors in the Actions run.' }
+            'harmony' { 'The Harmony compatibility check failed. See the error in the Actions run.' }
+            'optional' { "Harmony patch installation failed for $env:FAILED_PATCHES." }
+            default { throw "Unknown compatibility failure $env:COMPATIBILITY_FAILURE." }
+          }
+          $run = "$env:GITHUB_SERVER_URL/$repo/actions/runs/$env:GITHUB_RUN_ID"
+          $body = Join-Path $env:RUNNER_TEMP 'compatibility-issue.md'
+          @(
+            "The main preview workflow found a compatibility problem with KSA $env:KSA_VERSION."
+            ''
+            $details
+            ''
+            "- Mod commit $env:GITHUB_SHA"
+            "- Assembly commit $env:ASSEMBLIES_COMMIT"
+            "- [Actions run $env:GITHUB_RUN_ID]($run)"
+          ) | Set-Content -LiteralPath $body -Encoding utf8
+
+          $main = gh api "repos/$repo/git/ref/heads/main" --jq .object.sha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($main -cne $env:GITHUB_SHA) {
+            Write-Host 'This run no longer matches the head of main. Skipping the compatibility issue.'
+            return
+          }
+
+          gh issue create --repo $repo --title $title --body-file $body --assignee $env:GITHUB_REPOSITORY_OWNER
+          exit $LASTEXITCODE
+
+  publish:
+    needs: [build, report_compatibility]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.artifact_id != '' &&
+      (needs.report_compatibility.result == 'success' || needs.report_compatibility.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
